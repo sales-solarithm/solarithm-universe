@@ -73,6 +73,8 @@ export interface ApprovalsTabProps {
   clients?: any[];
   projects?: any[];
   users?: any[];
+  changeRequests?: any[];
+  passwordApprovals?: any[];
   pricingRules?: any[];
   onNavigateToProjects?: () => void;
   onNavigateToClients?: () => void;
@@ -84,6 +86,8 @@ export default function ApprovalsTab({
   clients: externalClients,
   projects: externalProjects,
   users: externalUsers,
+  changeRequests: externalChangeRequests,
+  passwordApprovals: externalPasswordRequests,
   pricingRules = [],
   onNavigateToProjects,
   onNavigateToClients
@@ -91,13 +95,17 @@ export default function ApprovalsTab({
   const [activeSubTab, setActiveSubTab] = useState<ApprovalsSubTab>('clients');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  // Firestore Data Collections
+  // Firestore Data Collections (only populated if parent does not provide props)
   const [liveClients, setLiveClients] = useState<any[]>([]);
   const [liveProjects, setLiveProjects] = useState<any[]>([]);
-  const [changeRequests, setChangeRequests] = useState<any[]>([]);
-  const [passwordRequests, setPasswordRequests] = useState<any[]>([]);
+  const [liveChangeRequests, setLiveChangeRequests] = useState<any[]>([]);
+  const [livePasswordRequests, setLivePasswordRequests] = useState<any[]>([]);
   const [employees, setEmployees] = useState<any[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(
+    externalClients === undefined ||
+    externalProjects === undefined ||
+    externalUsers === undefined
+  );
 
   // Modals state
   const [clientToApprove, setClientToApprove] = useState<any | null>(null);
@@ -134,8 +142,19 @@ export default function ApprovalsTab({
     onConfirm: () => {}
   });
 
-  // 1. Subscribe to Real-time Collections
+  // 1. Subscribe only to collections not already provided by top-level state
+  const needsClientsSub = externalClients === undefined;
+  const needsProjectsSub = externalProjects === undefined;
+  const needsChangeReqsSub = externalChangeRequests === undefined;
+  const needsApprovalsSub = externalPasswordRequests === undefined;
+  const needsEmployeesSub = externalUsers === undefined;
+
   useEffect(() => {
+    if (!needsClientsSub && !needsProjectsSub && !needsChangeReqsSub && !needsApprovalsSub && !needsEmployeesSub) {
+      setLoading(false);
+      return;
+    }
+
     let unsubClients = () => {};
     let unsubProjects = () => {};
     let unsubChangeReqs = () => {};
@@ -143,31 +162,38 @@ export default function ApprovalsTab({
     let unsubEmployees = () => {};
 
     try {
-      // Clients
-      unsubClients = onSnapshot(collection(db, COLLECTIONS.CLIENTS), (snap) => {
-        setLiveClients(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-      });
+      if (needsClientsSub) {
+        unsubClients = onSnapshot(collection(db, COLLECTIONS.CLIENTS), (snap) => {
+          setLiveClients(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+        });
+      }
 
-      // Projects
-      unsubProjects = onSnapshot(collection(db, COLLECTIONS.PROJECTS), (snap) => {
-        setLiveProjects(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-      });
+      if (needsProjectsSub) {
+        unsubProjects = onSnapshot(collection(db, COLLECTIONS.PROJECTS), (snap) => {
+          setLiveProjects(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+        });
+      }
 
-      // Change Requests
-      unsubChangeReqs = onSnapshot(collection(db, COLLECTIONS.CHANGE_REQUESTS), (snap) => {
-        setChangeRequests(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-      });
+      if (needsChangeReqsSub) {
+        unsubChangeReqs = onSnapshot(collection(db, COLLECTIONS.CHANGE_REQUESTS), (snap) => {
+          setLiveChangeRequests(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+        });
+      }
 
-      // Password Reset Approvals
-      unsubApprovals = onSnapshot(collection(db, COLLECTIONS.APPROVALS), (snap) => {
-        setPasswordRequests(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-      });
+      if (needsApprovalsSub) {
+        unsubApprovals = onSnapshot(collection(db, COLLECTIONS.APPROVALS), (snap) => {
+          setLivePasswordRequests(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+        });
+      }
 
-      // Employees Directory for real-time verification
-      unsubEmployees = onSnapshot(collection(db, COLLECTIONS.EMPLOYEES), (snap) => {
-        setEmployees(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      if (needsEmployeesSub) {
+        unsubEmployees = onSnapshot(collection(db, COLLECTIONS.EMPLOYEES), (snap) => {
+          setEmployees(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+          setLoading(false);
+        });
+      } else {
         setLoading(false);
-      });
+      }
     } catch (err) {
       console.warn('ApprovalsTab listener error:', err);
       setLoading(false);
@@ -180,11 +206,13 @@ export default function ApprovalsTab({
       unsubApprovals();
       unsubEmployees();
     };
-  }, []);
+  }, [needsClientsSub, needsProjectsSub, needsChangeReqsSub, needsApprovalsSub, needsEmployeesSub]);
 
-  const allClients = externalClients && externalClients.length > 0 ? externalClients : liveClients;
-  const allProjects = externalProjects && externalProjects.length > 0 ? externalProjects : liveProjects;
-  const allStaff = externalUsers && externalUsers.length > 0 ? externalUsers : employees;
+  const allClients = externalClients !== undefined ? externalClients : liveClients;
+  const allProjects = externalProjects !== undefined ? externalProjects : liveProjects;
+  const allStaff = externalUsers !== undefined ? externalUsers : employees;
+  const changeRequests = externalChangeRequests !== undefined ? externalChangeRequests : liveChangeRequests;
+  const passwordRequests = externalPasswordRequests !== undefined ? externalPasswordRequests : livePasswordRequests;
 
   // Filter pending items
   const pendingClients = useMemo(() => {
@@ -645,7 +673,7 @@ export default function ApprovalsTab({
               <p className="text-xs text-gray-400 mt-1">All registrations have been reviewed.</p>
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="responsive-table-container">
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-gray-200 dark:border-[#262626] text-gray-500 dark:text-gray-400 uppercase text-[10px] tracking-wider">
@@ -755,7 +783,7 @@ export default function ApprovalsTab({
                 <p className="text-xs text-gray-400 mt-0.5">All engineering submissions are up to date.</p>
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <div className="responsive-table-container">
                 <table className="w-full text-left text-xs">
                   <thead>
                     <tr className="border-b border-gray-200 dark:border-[#262626] text-gray-500 dark:text-gray-400 uppercase text-[10px] tracking-wider">
@@ -858,7 +886,7 @@ export default function ApprovalsTab({
                 <p className="text-xs text-gray-400 mt-0.5">All field modification requests have been audited.</p>
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <div className="responsive-table-container">
                 <table className="w-full text-left text-xs">
                   <thead>
                     <tr className="border-b border-gray-200 dark:border-[#262626] text-gray-500 dark:text-gray-400 uppercase text-[10px] tracking-wider">
@@ -960,7 +988,7 @@ export default function ApprovalsTab({
               <p className="text-xs text-gray-400 mt-1">All employee access credentials are verified.</p>
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="responsive-table-container">
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-gray-200 dark:border-[#262626] text-gray-500 dark:text-gray-400 uppercase text-[10px] tracking-wider">

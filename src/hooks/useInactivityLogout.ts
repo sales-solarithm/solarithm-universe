@@ -4,6 +4,7 @@ import { useEffect, useRef } from 'react';
 import { recordActivity, INACTIVITY_TIMEOUT_MS } from '../lib/inactivity';
 
 export const SESSION_INACTIVITY_TIMEOUT_MS = 15 * 60 * 1000; // Exactly 15 minutes (Audit PERF-01)
+export const IFRAME_ACTIVITY_EVENT = 'solarithm_iframe_activity';
 
 interface UseInactivityLogoutOptions {
   enabled: boolean;
@@ -32,7 +33,7 @@ export function useInactivityLogout({
       }, timeoutMs);
     };
 
-    const events = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll'];
+    const events = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll', IFRAME_ACTIVITY_EVENT];
 
     events.forEach((ev) => {
       window.addEventListener(ev, resetTimer, { passive: true });

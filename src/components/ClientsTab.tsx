@@ -50,6 +50,9 @@ import {
 import ClientModal from './ClientModal';
 import { ConfirmModal } from './ConfirmModal';
 import SearchableSelect from './SearchableSelect';
+import TableSkeleton from './TableSkeleton';
+import { useDebounce } from '@/src/hooks/useDebounce';
+import { withTimeout } from '@/src/lib/utils';
 import * as XLSX from 'xlsx';
 
 interface ClientsTabProps {
@@ -58,6 +61,7 @@ interface ClientsTabProps {
   proposals?: any[];
   pricingRules?: any[];
   projects?: any[];
+  isLoading?: boolean;
   onClientUpdated?: (client: any) => void;
   currentEmail?: string;
   currentRole?: string;
@@ -73,6 +77,7 @@ export default function ClientsTab({
   proposals = [],
   pricingRules = [],
   projects = [],
+  isLoading = false,
   onClientUpdated,
   currentEmail = 'owner@solarithmdesign.com',
   currentRole = 'admin',
@@ -82,7 +87,7 @@ export default function ClientsTab({
   const [internalUsers, setInternalUsers] = useState<any[]>([]);
 
   React.useEffect(() => {
-    if (!externalClients || externalClients.length === 0) {
+    if (externalClients === undefined) {
       const unsub = onSnapshot(collection(db, COLLECTIONS.CLIENTS), (snap) => {
         setInternalClients(snap.docs.map(d => ({ id: d.id, ...d.data() })));
       });
@@ -91,7 +96,7 @@ export default function ClientsTab({
   }, [externalClients]);
 
   React.useEffect(() => {
-    if (!externalUsers || externalUsers.length === 0) {
+    if (externalUsers === undefined) {
       const unsub = onSnapshot(collection(db, COLLECTIONS.USERS), (snap) => {
         setInternalUsers(snap.docs.map(d => ({ id: d.id, ...d.data() })));
       });
@@ -99,8 +104,8 @@ export default function ClientsTab({
     }
   }, [externalUsers]);
 
-  const clients = externalClients && externalClients.length > 0 ? externalClients : internalClients;
-  const users = externalUsers && externalUsers.length > 0 ? externalUsers : internalUsers;
+  const clients = externalClients !== undefined ? externalClients : internalClients;
+  const users = externalUsers !== undefined ? externalUsers : internalUsers;
 
   // Modal states
   const [isClientModalOpen, setIsClientModalOpen] = useState(false);
@@ -132,12 +137,15 @@ export default function ClientsTab({
   // Delete modal
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [clientToDelete, setClientToDelete] = useState<any | null>(null);
+  const [isBulkProcessing, setIsBulkProcessing] = useState(false);
 
   // Selection state
   const [selectedClientIds, setSelectedClientIds] = useState<Set<string>>(new Set());
 
   // Filter toolbar states
   const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearchQuery = useDebounce(searchQuery, 200);
+  const effectiveSearchQuery = searchQuery === '' ? '' : debouncedSearchQuery;
   const [salesFilter, setSalesFilter] = useState('ALL');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
@@ -235,8 +243,8 @@ export default function ClientsTab({
     let result = [...clients];
 
     // Search query across company name, contact person, city, GSTIN, proposal number
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().trim();
+    if (effectiveSearchQuery.trim()) {
+      const q = effectiveSearchQuery.toLowerCase().trim();
       result = result.filter((c) => {
         const company = String(c.companyName || c.name || '').toLowerCase();
         const contact = String(c.contactPerson || '').toLowerCase();
@@ -349,7 +357,7 @@ export default function ClientsTab({
     return result;
   }, [
     clients,
-    searchQuery,
+    effectiveSearchQuery,
     salesFilter,
     categoryFilter,
     statusFilter,
@@ -458,7 +466,8 @@ export default function ClientsTab({
         }
       });
 
-      await batch.commit();
+      setIsBulkProcessing(true);
+      await withTimeout(batch.commit(), 20000);
 
       await logAuditEvent({
         action: 'BULK_CLIENT_CATEGORY_MIGRATED',
@@ -476,12 +485,15 @@ export default function ClientsTab({
     } catch (err) {
       console.error('Error executing bulk category change:', err);
       alert('Failed to execute bulk category migration.');
+    } finally {
+      setIsBulkProcessing(false);
     }
   };
 
   // Bulk Sales Rep Reassignment
   const handleExecuteBulkSalesChange = async () => {
     if (!bulkTargetSalesRep) return;
+    setIsBulkProcessing(true);
     try {
       const targetIds = selectedClientIds.size > 0 
         ? Array.from(selectedClientIds) 
@@ -512,7 +524,7 @@ export default function ClientsTab({
         }
       });
 
-      await batch.commit();
+      await withTimeout(batch.commit(), 20000);
 
       await logAuditEvent({
         action: 'BULK_SALES_REP_REASSIGNED',
@@ -529,6 +541,8 @@ export default function ClientsTab({
     } catch (err) {
       console.error('Error bulk reassigning sales rep:', err);
       alert('Failed to reassign sales representatives.');
+    } finally {
+      setIsBulkProcessing(false);
     }
   };
 
@@ -539,6 +553,7 @@ export default function ClientsTab({
       return;
     }
 
+    setIsBulkProcessing(true);
     try {
       const batch = writeBatch(db);
       const foundOwner = salesOptions.find((o) => o.emails.includes(orphanAdoptOwner) || o.name === orphanAdoptOwner);
@@ -561,7 +576,7 @@ export default function ClientsTab({
         }
       });
 
-      await batch.commit();
+      await withTimeout(batch.commit(), 20000);
 
       await logAuditEvent({
         action: 'ORPHAN_CLIENTS_SWEEP_ADOPTED',
@@ -576,15 +591,18 @@ export default function ClientsTab({
     } catch (err) {
       console.error('Error sweeping orphan clients:', err);
       alert('Failed to adopt orphan clients.');
+    } finally {
+      setIsBulkProcessing(false);
     }
   };
 
   // Delete Client Confirmation
   const handleConfirmDelete = async () => {
     if (!clientToDelete) return;
+    setIsBulkProcessing(true);
     try {
       const docRef = doc(db, COLLECTIONS.CLIENTS, clientToDelete.id);
-      await deleteDoc(docRef);
+      await withTimeout(deleteDoc(docRef), 15000);
 
       await logAuditEvent({
         action: 'CLIENT_DELETED',
@@ -598,6 +616,8 @@ export default function ClientsTab({
     } catch (err) {
       console.error('Error deleting client:', err);
       alert('Failed to delete client record.');
+    } finally {
+      setIsBulkProcessing(false);
     }
   };
 
@@ -632,11 +652,11 @@ export default function ClientsTab({
       const updatedHistory = [...closedHistory, newEntry];
 
       const clientRef = doc(db, COLLECTIONS.CLIENTS, clientForTierHistory.id);
-      await updateDoc(clientRef, {
+      await withTimeout(updateDoc(clientRef, {
         pricingCategory: newTierTransition.tier,
         pricingCategoryHistory: updatedHistory,
         updatedAt: new Date().toISOString()
-      });
+      }), 15000);
 
       const updatedClient = {
         ...clientForTierHistory,
@@ -860,8 +880,8 @@ export default function ClientsTab({
 
       {/* Main Clients Table */}
       <div className="bg-white dark:bg-[#141414] border border-gray-200 dark:border-[#242424] rounded-2xl overflow-hidden shadow-2xl">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs border-collapse">
+        <div className="responsive-table-container">
+          <table className="w-full text-left text-xs border-collapse min-w-[920px]">
             <thead>
               <tr className="bg-gray-50 dark:bg-[#1C1C1C] border-b border-gray-200 dark:border-[#2A2A2A] text-gray-600 dark:text-gray-400 select-none">
                 <th className="py-3 px-3 w-10 text-center">
@@ -944,7 +964,9 @@ export default function ClientsTab({
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100 dark:divide-[#202020]">
-              {filteredClients.length === 0 ? (
+              {isLoading && clients.length === 0 ? (
+                <TableSkeleton asTableRows rows={6} cols={9} />
+              ) : filteredClients.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="py-12 text-center text-gray-500">
                     <Building2 className="w-10 h-10 mx-auto mb-2 text-gray-400 dark:text-gray-600" />
@@ -1349,10 +1371,11 @@ export default function ClientsTab({
               </button>
               <button
                 type="button"
+                disabled={isBulkProcessing}
                 onClick={handleExecuteBulkCategoryChange}
-                className="px-5 py-2 rounded-xl text-xs font-bold text-black bg-[#D4AF37] hover:bg-[#E5C158] transition-all shadow-md shadow-[#D4AF37]/20"
+                className="px-5 py-2 rounded-xl text-xs font-bold text-black bg-[#D4AF37] hover:bg-[#E5C158] transition-all shadow-md shadow-[#D4AF37]/20 disabled:opacity-50"
               >
-                Execute Migration
+                {isBulkProcessing ? 'Migrating...' : 'Execute Migration'}
               </button>
             </div>
           </div>
@@ -1409,11 +1432,11 @@ export default function ClientsTab({
               </button>
               <button
                 type="button"
-                disabled={!bulkTargetSalesRep}
+                disabled={!bulkTargetSalesRep || isBulkProcessing}
                 onClick={handleExecuteBulkSalesChange}
                 className="px-5 py-2 rounded-xl text-xs font-bold text-black bg-[#D4AF37] hover:bg-[#E5C158] transition-all shadow-md shadow-[#D4AF37]/20 disabled:opacity-50"
               >
-                Confirm Reassignment
+                {isBulkProcessing ? 'Reassigning...' : 'Confirm Reassignment'}
               </button>
             </div>
           </div>
@@ -1466,10 +1489,11 @@ export default function ClientsTab({
               </button>
               <button
                 type="button"
+                disabled={isBulkProcessing}
                 onClick={handleSweepOrphanedClients}
-                className="px-5 py-2 rounded-xl text-xs font-bold text-black bg-[#D4AF37] hover:bg-[#E5C158] transition-all shadow-md shadow-[#D4AF37]/20"
+                className="px-5 py-2 rounded-xl text-xs font-bold text-black bg-[#D4AF37] hover:bg-[#E5C158] transition-all shadow-md shadow-[#D4AF37]/20 disabled:opacity-50"
               >
-                Adopt All Orphans
+                {isBulkProcessing ? 'Adopting...' : 'Adopt All Orphans'}
               </button>
             </div>
           </div>

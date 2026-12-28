@@ -7,11 +7,14 @@ import {
   doc, 
   updateDoc, 
   deleteDoc, 
-  addDoc 
+  addDoc,
+  query,
+  orderBy,
+  limit
 } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth, db } from '@/src/lib/firebase';
-import { useOwnerAuth } from '@/src/context/OwnerAuthContext';
+import { useOwnerAuth, OwnerProfile } from '@/src/context/OwnerAuthContext';
 import { useTheme } from '@/src/context/ThemeContext';
 import OwnerLogin from '@/src/components/OwnerLogin';
 import { useInactivityLogout } from '@/src/hooks/useInactivityLogout';
@@ -108,6 +111,7 @@ import ApprovalsTab from '@/src/components/ApprovalsTab';
 import AppRegistryTab from '@/src/components/AppRegistryTab';
 import ClientsTab from '@/src/components/ClientsTab';
 import AppLauncherTab from '@/src/components/AppLauncherTab';
+import DesignStudioDashboard from '@/src/components/DesignStudioDashboard';
 import BrandingIcon from '@/src/components/BrandingIcon';
 import { sanitizeFirestorePayload } from '@/src/lib/userService';
 import { useDataCache } from '@/src/components/DataCacheContext';
@@ -125,7 +129,7 @@ export default function DashboardPage() {
   } = useDataCache();
   const [activeTab, setActiveTab] = useState('Overview');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-  const [employeeTab, setEmployeeTab] = useState<'App Launcher' | 'My Design Tasks' | 'Performance & Payouts' | 'Engineering Guidelines'>('App Launcher');
+  const [employeeTab, setEmployeeTab] = useState<'App Launcher' | 'Design Studio' | 'Performance & Payouts' | 'Engineering Guidelines'>('App Launcher');
   const [isEmployeeSidebarCollapsed, setIsEmployeeSidebarCollapsed] = useState(false);
   const [mobileEmployeeSidebarOpen, setMobileEmployeeSidebarOpen] = useState(false);
   const [commercialHubInitialSubTab, setCommercialHubInitialSubTab] = useState<string>('client-pricing');
@@ -172,6 +176,9 @@ export default function DashboardPage() {
   const [operationalIncomes, setOperationalIncomes] = useState<any[]>([]);
   const [changeRequests, setChangeRequests] = useState<any[]>([]);
   const [passwordApprovals, setPasswordApprovals] = useState<any[]>([]);
+  const [isLoadingProjects, setIsLoadingProjects] = useState<boolean>(true);
+  const [isLoadingClients, setIsLoadingClients] = useState<boolean>(true);
+  const [isLoadingUsers, setIsLoadingUsers] = useState<boolean>(true);
   
   // Executive profile & session controls
   const { 
@@ -241,7 +248,7 @@ export default function DashboardPage() {
     onExpire: expireSession
   });
 
-  const executiveProfile = ownerProfile || {
+  const executiveProfile: OwnerProfile = ownerProfile || {
     name: 'Executive Owner',
     email: 'owner@solarithmdesign.com',
     role: 'owner'
@@ -249,6 +256,15 @@ export default function DashboardPage() {
 
   useEffect(() => {
     if (authStatus !== 'authorized') return;
+
+    setIsLoadingProjects(true);
+    setIsLoadingClients(true);
+    setIsLoadingUsers(true);
+    const loadingSafetyTimer = setTimeout(() => {
+      setIsLoadingProjects(false);
+      setIsLoadingClients(false);
+      setIsLoadingUsers(false);
+    }, 8000);
 
     let unsubscribeProjects: (() => void) | undefined;
     let unsubscribeClients: (() => void) | undefined;
@@ -286,8 +302,10 @@ export default function DashboardPage() {
           };
         });
         setProjects(projectsData);
+        setIsLoadingProjects(false);
       }, (err) => {
         console.warn("Firestore projects listener error:", err);
+        setIsLoadingProjects(false);
       });
 
       unsubscribeClients = onSnapshot(collection(db, COLLECTIONS.CLIENTS), (snapshot) => {
@@ -301,8 +319,10 @@ export default function DashboardPage() {
         });
         setClients(clientsData);
         setCachedClients(clientsData as any);
+        setIsLoadingClients(false);
       }, (err) => {
         console.warn("Firestore clients listener error:", err);
+        setIsLoadingClients(false);
       });
 
       unsubscribePricing = onSnapshot(collection(db, COLLECTIONS.PRICING_RULES), (snapshot) => {
@@ -397,8 +417,10 @@ export default function DashboardPage() {
           employeesMap[doc.id] = { id: doc.id, ...doc.data() };
         });
         syncEmployeesAndUsers();
+        setIsLoadingUsers(false);
       }, (err) => {
         console.warn("Firestore employees listener error:", err);
+        setIsLoadingUsers(false);
       });
 
       unsubscribeUsers = onSnapshot(collection(db, COLLECTIONS.USERS), (snapshot) => {
@@ -407,8 +429,10 @@ export default function DashboardPage() {
           usersMap[doc.id] = { id: doc.id, ...doc.data() };
         });
         syncEmployeesAndUsers();
+        setIsLoadingUsers(false);
       }, (err) => {
         console.warn("Firestore users listener error:", err);
+        setIsLoadingUsers(false);
       });
 
       unsubscribeProposals = onSnapshot(collection(db, COLLECTIONS.PROPOSALS), (snapshot) => {
@@ -504,6 +528,9 @@ export default function DashboardPage() {
                 : [];
           const createdDate = parseSafeDate(data.createdAt);
           const updatedDate = parseSafeDate(data.updatedAt);
+          const rawStatus = String(data.status ?? '').toLowerCase().trim();
+          const isExplicitInactive =
+            rawStatus === 'inactive' || rawStatus === 'disabled' || data.active === false;
           return {
             ...data,
             id: docSnap.id,
@@ -511,7 +538,11 @@ export default function DashboardPage() {
             appId: String(data.appId ?? docSnap.id).trim() || docSnap.id,
             url: String(data.url ?? '').trim(),
             description: String(data.description ?? ''),
-            status: String(data.status ?? '').toLowerCase().trim() === 'inactive' ? 'inactive' : 'active',
+            status: isExplicitInactive
+              ? 'inactive'
+              : rawStatus === 'active' || data.active === true || rawStatus === ''
+                ? 'active'
+                : 'inactive',
             allowedRoles: normalizeStrArr(data.allowedRoles),
             allowedEmployees: normalizeStrArr(data.allowedEmployees),
             category: String(data.category ?? 'General').trim() || 'General',
@@ -528,6 +559,7 @@ export default function DashboardPage() {
     }
 
     return () => {
+      clearTimeout(loadingSafetyTimer);
       if (unsubscribeInvoices) unsubscribeInvoices();
       if (unsubscribeProjects) unsubscribeProjects();
       if (unsubscribeClients) unsubscribeClients();
@@ -570,7 +602,7 @@ export default function DashboardPage() {
 
       try {
         unsubscribeAuditLogs = onSnapshot(
-          collection(db, COLLECTIONS.AUDIT_LOGS),
+          query(collection(db, COLLECTIONS.AUDIT_LOGS), orderBy('timestamp', 'desc'), limit(200)),
           (snapshot) => {
             if (!isMounted) return;
             const logsData = snapshot.docs.map((doc) => ({
@@ -1121,6 +1153,7 @@ export default function DashboardPage() {
     { name: 'Billing', icon: Receipt },
     { name: 'Salary Studio', icon: Banknote },
     { name: 'Projects', icon: FolderKanban },
+    { name: 'Design Studio', icon: Layers },
     { name: 'App Launcher', icon: Compass },
     { name: 'Commercial Hub', icon: Layers },
     { name: 'Workforce Hub', icon: Users },
@@ -2077,10 +2110,6 @@ export default function DashboardPage() {
     };
   }, [financialProjects, salaryHistory, getEmployeeName]);
 
-  // Backwards-compatible aliases
-  const starClient = performanceRankings.allTimeStarClient;
-  const topPerformers = { topPerformer: performanceRankings.allTimeTopPerformer };
-
     const renderTimeFilterControls = (idPrefix: string) => {
     const selectedMonthLabel = MONTH_OPTIONS.find(m => m.value === selectedMonth)?.label || "All Months";
     return (
@@ -2159,9 +2188,20 @@ export default function DashboardPage() {
 
   // Dual-Role Gateway: If logged in as an Employee, render the dedicated Employee Portal
   if (portalMode === 'employee') {
+    const deptLower = String(executiveProfile?.department || '').toLowerCase();
+    const roleLower = String(executiveProfile?.role || executiveProfile?.assignedRole || '').toLowerCase();
+    const desigLower = String(executiveProfile?.designation || executiveProfile?.title || '').toLowerCase();
+    const isDesignEmployee =
+      deptLower.includes('design') ||
+      deptLower.includes('engineering') ||
+      roleLower.includes('designer') ||
+      desigLower.includes('designer');
+
     const employeeNavItems = [
       { name: 'App Launcher' as const, icon: Compass, isComingSoon: false },
-      { name: 'My Design Tasks' as const, icon: Layers, isComingSoon: true },
+      ...(isDesignEmployee
+        ? [{ name: 'Design Studio' as const, icon: Layers, isComingSoon: false }]
+        : []),
       { name: 'Performance & Payouts' as const, icon: Banknote, isComingSoon: true },
       { name: 'Engineering Guidelines' as const, icon: FileText, isComingSoon: true },
     ];
@@ -2316,11 +2356,11 @@ export default function DashboardPage() {
           </div>
         )}
 
-        <div className="flex flex-1 overflow-hidden">
-          {/* Collapsible Left Navigation Sidebar (w-64 expanded vs w-16 ribbon) */}
+        <div className="flex flex-1 min-h-0 overflow-hidden">
+          {/* Collapsible Left Navigation Sidebar (w-52 expanded vs w-16 ribbon) */}
           <aside
             className={`bg-white dark:bg-[#1E1E1E] border-r border-gray-200 dark:border-[#333333] hidden md:flex flex-col transition-all duration-200 shrink-0 select-none ${
-              isEmployeeSidebarCollapsed ? 'w-16' : 'w-64'
+              isEmployeeSidebarCollapsed ? 'w-16' : 'w-52'
             }`}
           >
             <nav className="flex-1 overflow-y-auto py-4">
@@ -2382,20 +2422,41 @@ export default function DashboardPage() {
           </aside>
 
           {/* Main Content Area */}
-          <main className="flex-1 overflow-y-auto p-4 sm:p-6 bg-gray-50 dark:bg-[#121212]">
-            <div className="max-w-7xl mx-auto w-full">
+          <main
+            className={`flex-1 flex flex-col min-w-0 min-h-0 bg-gray-50 dark:bg-[#121212] ${
+              employeeTab === 'App Launcher' ? 'overflow-hidden p-2 sm:p-3' : 'overflow-y-auto p-4 sm:p-6'
+            }`}
+          >
+            <div
+              className={
+                employeeTab === 'App Launcher'
+                  ? 'w-full h-full flex-1 flex flex-col min-h-0'
+                  : 'max-w-7xl mx-auto w-full'
+              }
+            >
               {employeeTab === 'App Launcher' ? (
                 <AppLauncherTab
                   currentEmail={executiveProfile?.email}
                   currentRole={executiveProfile?.role || 'employee'}
                   currentDepartment={executiveProfile?.department}
-                  currentEmployeeId={executiveProfile?.employeeId || executiveProfile?.id}
+                  currentDesignation={executiveProfile?.designation}
+                  currentEmployeeId={executiveProfile?.employeeId || executiveProfile?.empId || executiveProfile?.id}
                   portalMode="employee"
+                />
+              ) : employeeTab === 'Design Studio' && isDesignEmployee ? (
+                <DesignStudioDashboard
+                  userRole={executiveProfile?.role || 'employee'}
+                  lockedEmail={executiveProfile?.email}
+                  userEmails={[
+                    executiveProfile?.email,
+                    executiveProfile?.personalEmail,
+                    executiveProfile?.personalEmailAddress
+                  ].filter((e): e is string => Boolean(e))}
+                  userName={executiveProfile?.name}
                 />
               ) : (
                 <div className="flex flex-col items-center justify-center min-h-[460px] text-center p-8 bg-white dark:bg-[#1E1E1E] rounded-2xl border border-gray-200 dark:border-[#333333] shadow-sm max-w-xl mx-auto my-8">
                   <div className="w-16 h-16 rounded-2xl bg-[#D4AF37]/10 border border-[#D4AF37]/30 flex items-center justify-center text-[#D4AF37] mb-5 shadow-sm">
-                    {employeeTab === 'My Design Tasks' && <Layers className="w-8 h-8" />}
                     {employeeTab === 'Performance & Payouts' && <Banknote className="w-8 h-8" />}
                     {employeeTab === 'Engineering Guidelines' && <FileText className="w-8 h-8" />}
                   </div>
@@ -2406,8 +2467,6 @@ export default function DashboardPage() {
                     {employeeTab}
                   </h2>
                   <p className="text-sm text-gray-500 dark:text-gray-400 max-w-md mb-6 leading-relaxed">
-                    {employeeTab === 'My Design Tasks' &&
-                      'Direct synchronization with Designer Studio CAD/SLD production queues and automated deliverable handoffs is launching soon.'}
                     {employeeTab === 'Performance & Payouts' &&
                       'Track project completions, milestone bonuses, and speed metrics directly inside your unified Solarithm Universe profile.'}
                     {employeeTab === 'Engineering Guidelines' &&
@@ -2658,7 +2717,7 @@ export default function DashboardPage() {
         </div>
       )}
 
-      <div className="flex flex-1 overflow-hidden">
+      <div className="flex flex-1 min-h-0 overflow-hidden">
         {/* Desktop Sidebar (Collapsible: w-64 expanded vs w-16 ribbon) */}
         <aside
           className={`bg-white dark:bg-[#1E1E1E] border-r border-gray-200 dark:border-[#333333] hidden md:flex flex-col transition-all duration-200 shrink-0 select-none ${
@@ -2749,8 +2808,14 @@ export default function DashboardPage() {
         </aside>
 
         {/* Main Content Area */}
-        <main className="flex-1 flex flex-col min-w-0 overflow-hidden bg-gray-50 dark:bg-[#121212] transition-colors">
-          <div className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
+        <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden bg-gray-50 dark:bg-[#121212] transition-colors">
+          <div
+            className={`flex-1 flex flex-col min-h-0 ${
+              activeTab === 'App Launcher' || activeTab.toLowerCase() === 'app launcher' || activeTab.toLowerCase() === 'launcher'
+                ? 'overflow-hidden p-2 sm:p-3'
+                : 'overflow-y-auto p-4 sm:p-6 lg:p-8'
+            }`}
+          >
             {(activeTab === 'Overview' || activeTab === 'Dashboard') && (
               <div className="w-full space-y-8">
                 <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
@@ -3368,6 +3433,8 @@ export default function DashboardPage() {
                   clients={clients || []}
                   projects={financialProjects.length > 0 ? financialProjects : (projects || [])}
                   users={users || []}
+                  changeRequests={changeRequests || []}
+                  passwordApprovals={passwordApprovals || []}
                   pricingRules={pricingRules || []}
                   onNavigateToProjects={() => setActiveTab('Projects')}
                   onNavigateToClients={() => setActiveTab('Clients')}
@@ -3382,6 +3449,7 @@ export default function DashboardPage() {
                   proposals={proposals || []}
                   pricingRules={pricingRules || []}
                   projects={financialProjects.length > 0 ? financialProjects : (projects || [])}
+                  isLoading={isLoadingClients}
                   onClientUpdated={(updatedClient) => {
                     setClients(prev => prev.map(c => c.id === updatedClient.id ? { ...c, ...updatedClient } : c));
                   }}
@@ -3399,6 +3467,7 @@ export default function DashboardPage() {
                   invoices={invoices || []}
                   pricingRules={pricingRules || []}
                   commissionRules={commissionRules || []}
+                  isLoading={isLoadingProjects}
                   currentUser={executiveProfile}
                   onProjectCreated={handleProjectCreated}
                   onUpdateProject={handleUpdateProject}
@@ -3450,9 +3519,24 @@ export default function DashboardPage() {
                   setUsers={setUsers}
                   clients={clients || []}
                   projects={financialProjects.length > 0 ? financialProjects : (projects || [])}
+                  isLoading={isLoadingUsers}
                   onNavigateToSalaryStudio={() => setActiveTab('Salary Studio')}
                   currentEmail={executiveProfile?.email}
                   currentRole={executiveProfile?.role || 'owner'}
+                />
+              )}
+
+              {/* Integrated Design Studio Module */}
+              {(activeTab === 'Design Studio' || activeTab.toLowerCase() === 'design studio') && (
+                <DesignStudioDashboard
+                  userRole="owner"
+                  lockedEmail={executiveProfile?.email}
+                  userEmails={[
+                    executiveProfile?.email,
+                    executiveProfile?.personalEmail,
+                    executiveProfile?.personalEmailAddress
+                  ].filter((e): e is string => Boolean(e))}
+                  userName={executiveProfile?.name}
                 />
               )}
 
@@ -3462,7 +3546,8 @@ export default function DashboardPage() {
                   currentEmail={executiveProfile?.email}
                   currentRole={executiveProfile?.role || 'owner'}
                   currentDepartment={executiveProfile?.department}
-                  currentEmployeeId={executiveProfile?.employeeId || executiveProfile?.id}
+                  currentDesignation={executiveProfile?.designation}
+                  currentEmployeeId={executiveProfile?.employeeId || executiveProfile?.empId || executiveProfile?.id}
                   onNavigateToRegistry={() => setActiveTab('App Registry')}
                   portalMode="executive"
                 />

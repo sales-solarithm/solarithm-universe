@@ -1,9 +1,8 @@
 'use client';
 
-import React, { useState, useMemo, useRef, useCallback } from 'react';
+import React, { useState, useMemo, useRef, useCallback, useEffect } from 'react';
 import {
   Compass,
-  ExternalLink,
   Search,
   Sparkles,
   AppWindow,
@@ -21,11 +20,15 @@ import {
   Minimize2,
   ChevronRight,
   Shield,
-  LayoutGrid,
-  Info
+  LayoutGrid
 } from 'lucide-react';
+import { httpsCallable } from 'firebase/functions';
 import { useDataCache } from '@/src/components/DataCacheContext';
 import { AppDocument } from '@/src/config/schema';
+import { auth, functions } from '@/src/lib/firebase';
+import { useTheme } from '@/src/context/ThemeContext';
+import { recordActivity } from '@/src/lib/inactivity';
+import { IFRAME_ACTIVITY_EVENT } from '@/src/hooks/useInactivityLogout';
 
 export interface BrowserTab {
   id: string;
@@ -41,20 +44,82 @@ interface AppLauncherProps {
   currentEmail?: string | null;
   currentRole?: string;
   currentDepartment?: string;
+  currentDesignation?: string;
   currentEmployeeId?: string;
   onNavigateToRegistry?: () => void;
   portalMode?: 'executive' | 'employee';
+}
+
+function coerceAppStringArray(val: any, fallback: string[] = []): string[] {
+  if (Array.isArray(val)) {
+    return Array.from(new Set(val.map((v) => String(v ?? '').trim()).filter(Boolean)));
+  }
+  if (typeof val === 'string') {
+    const parts = val
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return parts.length > 0 ? Array.from(new Set(parts)) : [...fallback];
+  }
+  return [...fallback];
+}
+
+const GENERIC_DESCRIPTOR_STOPWORDS = new Set([
+  'lead',
+  'senior',
+  'junior',
+  'associate',
+  'assistant',
+  'head',
+  'chief',
+  'team',
+  'staff',
+  'department',
+  'dept',
+  'general',
+  'solar',
+  'solarithm'
+]);
+
+function extractValidOrigin(rawUrl?: string | null): string | null {
+  if (!rawUrl) return null;
+  const trimmed = rawUrl.trim();
+  if (
+    !trimmed ||
+    trimmed === '#' ||
+    trimmed.startsWith('javascript:') ||
+    trimmed.startsWith('data:')
+  ) {
+    return null;
+  }
+  try {
+    const parsed =
+      typeof window !== 'undefined'
+        ? new URL(trimmed, window.location.origin)
+        : new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return null;
+    }
+    if (!parsed.origin || parsed.origin === 'null') {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
 }
 
 export default function AppLauncher({
   currentEmail = '',
   currentRole = 'owner',
   currentDepartment = '',
+  currentDesignation = '',
   currentEmployeeId = '',
   onNavigateToRegistry,
   portalMode = 'executive'
 }: AppLauncherProps) {
   const { apps: cachedApps } = useDataCache();
+  const { theme } = useTheme();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [openTabs, setOpenTabs] = useState<BrowserTab[]>([]);
@@ -62,67 +127,137 @@ export default function AppLauncher({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [iframeLoading, setIframeLoading] = useState<Record<string, boolean>>({});
 
+  const iframeRefs = useRef<Record<string, HTMLIFrameElement | null>>({});
+  const openTabsRef = useRef<BrowserTab[]>(openTabs);
+  const themeRef = useRef(theme);
+  const prevThemeRef = useRef(theme);
+
   const isOwner = currentRole.toLowerCase().trim() === 'owner' || portalMode === 'executive';
 
   // Format and normalize registered apps from cache
   const allApps: AppDocument[] = useMemo(() => {
-    return (cachedApps || []).map((app: any) => ({
-      id: app.id || app.appId,
-      appName: app.appName || app.name || 'Solarithm Tool',
-      appId: app.appId || app.id || 'tool',
-      url: app.url || '#',
-      description: app.description || 'Enterprise satellite application for Solarithm Universe.',
-      status: app.status || (app.active !== false ? 'active' : 'inactive'),
-      category: app.category || 'Engineering',
-      allowedRoles: Array.isArray(app.allowedRoles) ? app.allowedRoles : ['owner', 'admin', 'designer', 'sales'],
-      allowedEmployees: Array.isArray(app.allowedEmployees) ? app.allowedEmployees : [],
-      createdAt: app.createdAt || new Date().toISOString()
-    }));
+    return (cachedApps || [])
+      .filter((app: any) => app && typeof app === 'object')
+      .map((app: any) => {
+        const rawStatus = String(app.status ?? '').toLowerCase().trim();
+        const isExplicitInactive =
+          rawStatus === 'inactive' || rawStatus === 'disabled' || app.active === false;
+        const normalizedStatus: 'active' | 'inactive' = isExplicitInactive
+          ? 'inactive'
+          : rawStatus === 'active' || app.active === true || rawStatus === ''
+            ? 'active'
+            : 'inactive';
+
+        const hasAllowedRoles = app.allowedRoles !== undefined && app.allowedRoles !== null;
+        return {
+          ...app,
+          id: String(app.id || app.appId || '').trim() || 'tool',
+          appName: String(app.appName || app.name || 'Solarithm Tool').trim(),
+          appId: String(app.appId || app.id || 'tool').trim(),
+          url: String(app.url || '#').trim(),
+          description: String(
+            app.description || 'Enterprise satellite application for Solarithm Universe.'
+          ),
+          status: normalizedStatus,
+          category: String(app.category || 'Engineering').trim(),
+          allowedRoles: hasAllowedRoles
+            ? coerceAppStringArray(app.allowedRoles, [])
+            : ['owner', 'admin', 'designer', 'sales'],
+          allowedEmployees: coerceAppStringArray(app.allowedEmployees, []),
+          createdAt: app.createdAt || new Date().toISOString()
+        };
+      });
   }, [cachedApps]);
 
-  // Evaluate permission for an app based on role, department, and employee ID
+  // Evaluate permission for an app based on employee email/ID, role, department, and designation
   const isAppPermitted = useCallback((app: AppDocument): boolean => {
     if (isOwner) return true;
-    if (app.status !== 'active') return false;
+    const rawStatus = String(app.status ?? '').toLowerCase().trim();
+    const isActive = rawStatus === 'active' || (app as any).active === true;
+    if (!isActive) return false;
 
     const cleanEmail = (currentEmail || '').toLowerCase().trim();
     const cleanRole = (currentRole || '').toLowerCase().trim();
     const cleanDept = (currentDepartment || '').toLowerCase().trim();
+    const cleanDesig = (currentDesignation || '').toLowerCase().trim();
     const cleanEmpId = (currentEmployeeId || '').toLowerCase().trim();
 
-    // Check individual employee whitelist
-    if (app.allowedEmployees && app.allowedEmployees.length > 0) {
-      const matchEmp = app.allowedEmployees.some((entry: string) => {
+    const allowedEmployees = coerceAppStringArray(app.allowedEmployees, []);
+    const allowedRoles = coerceAppStringArray(app.allowedRoles, []);
+
+    // 1. Check individual employee whitelist (by email or employeeId such as SOL-PS-002)
+    if (allowedEmployees.length > 0) {
+      const matchEmp = allowedEmployees.some((entry: string) => {
         const c = entry.toLowerCase().trim();
-        return c === cleanEmail || c === cleanEmpId;
+        if (!c) return false;
+        return (Boolean(cleanEmail) && c === cleanEmail) || (Boolean(cleanEmpId) && c === cleanEmpId);
       });
       if (matchEmp) return true;
     }
 
-    // Check roles and departments
-    if (app.allowedRoles && app.allowedRoles.length > 0) {
-      const matchRole = app.allowedRoles.some((r: string) => {
+    // 2. Check roles, departments, designations, and keyword matches
+    if (allowedRoles.length > 0) {
+      const rawDescriptors = [cleanRole, cleanDept, cleanDesig]
+        .map((v) => v.replace(/[_-]+/g, ' ').trim())
+        .filter(Boolean);
+
+      const keywordTokens = new Set<string>();
+      rawDescriptors.forEach((desc) => {
+        if (desc && desc !== 'employee' && desc !== 'staff') {
+          keywordTokens.add(desc);
+        }
+        desc
+          .split(/[^a-z0-9]+/i)
+          .map((w) => w.trim().toLowerCase())
+          .filter((w) => w.length >= 4 && !GENERIC_DESCRIPTOR_STOPWORDS.has(w))
+          .forEach((w) => keywordTokens.add(w));
+      });
+
+      const matchRole = allowedRoles.some((r: string) => {
         const c = r.toLowerCase().trim();
-        return (
-          c === 'all' ||
-          c === 'employee' ||
-          c === 'staff' ||
-          c === cleanRole ||
-          c === cleanDept ||
-          (cleanDept && c.includes(cleanDept)) ||
-          (cleanRole && c.includes(cleanRole))
-        );
+        const cNorm = c.replace(/[_-]+/g, ' ').trim();
+        if (!cNorm) return false;
+
+        if (
+          cNorm === 'all' ||
+          cNorm === '*' ||
+          cNorm === 'everyone' ||
+          cNorm === 'employee' ||
+          cNorm === 'employees' ||
+          cNorm === 'staff'
+        ) {
+          return true;
+        }
+
+        if (
+          (cleanRole && (c === cleanRole || cNorm === cleanRole.replace(/[_-]+/g, ' '))) ||
+          (cleanDept && (c === cleanDept || cNorm === cleanDept.replace(/[_-]+/g, ' '))) ||
+          (cleanDesig && (c === cleanDesig || cNorm === cleanDesig.replace(/[_-]+/g, ' ')))
+        ) {
+          return true;
+        }
+
+        for (const token of keywordTokens) {
+          if (token === cNorm) return true;
+          if (cNorm.length >= 4 && token.length >= 4) {
+            if (token.includes(cNorm) || cNorm.includes(token)) {
+              return true;
+            }
+          }
+        }
+
+        return false;
       });
       if (matchRole) return true;
     }
 
-    // If no roles specified, accessible to staff by default
-    if (!app.allowedRoles || app.allowedRoles.length === 0) {
+    // 3. If neither roles nor individual employees are restricted, accessible to staff by default
+    if (allowedRoles.length === 0 && allowedEmployees.length === 0) {
       return true;
     }
 
     return false;
-  }, [isOwner, currentEmail, currentRole, currentDepartment, currentEmployeeId]);
+  }, [isOwner, currentEmail, currentRole, currentDepartment, currentDesignation, currentEmployeeId]);
 
   // Filter apps list based on user access and search keywords
   const visibleApps = useMemo(() => {
@@ -155,6 +290,203 @@ export default function AppLauncher({
     return ['all', ...Array.from(set)];
   }, [visibleApps]);
 
+  // Keep refs synchronized for async / window event callbacks
+  useEffect(() => {
+    openTabsRef.current = openTabs;
+  }, [openTabs]);
+
+  useEffect(() => {
+    themeRef.current = theme;
+  }, [theme]);
+
+  // Allowed satellite origins derived strictly from active registered apps & open tabs
+  const allowedOrigins = useMemo(() => {
+    const origins = new Set<string>();
+    allApps.forEach((app) => {
+      if (String(app.status || '').toLowerCase().trim() === 'active') {
+        const origin = extractValidOrigin(app.url);
+        if (origin) origins.add(origin);
+      }
+    });
+    openTabs.forEach((tab) => {
+      const origin = extractValidOrigin(tab.url);
+      if (origin) origins.add(origin);
+    });
+    return origins;
+  }, [allApps, openTabs]);
+
+  const allowedOriginsRef = useRef<Set<string>>(allowedOrigins);
+  useEffect(() => {
+    allowedOriginsRef.current = allowedOrigins;
+  }, [allowedOrigins]);
+
+  // Broadcast theme updates to all mounted satellite iframes
+  useEffect(() => {
+    if (prevThemeRef.current === theme) return;
+    prevThemeRef.current = theme;
+
+    openTabsRef.current.forEach((tab) => {
+      const iframe = iframeRefs.current[tab.id];
+      const targetOrigin = extractValidOrigin(tab.url);
+      if (iframe?.contentWindow && targetOrigin && allowedOriginsRef.current.has(targetOrigin)) {
+        try {
+          iframe.contentWindow.postMessage(
+            { type: 'SOLARITHM_THEME_SYNC', theme },
+            targetOrigin
+          );
+        } catch (err) {
+          console.warn('[AppLauncher] Failed to sync theme to satellite:', err);
+        }
+      }
+    });
+  }, [theme]);
+
+  // Broadcast logout to all mounted satellite iframes right before Universe signs out
+  const broadcastLogoutToSatellites = useCallback(() => {
+    openTabsRef.current.forEach((tab) => {
+      const iframe = iframeRefs.current[tab.id];
+      const targetOrigin = extractValidOrigin(tab.url);
+      if (iframe?.contentWindow && targetOrigin && allowedOriginsRef.current.has(targetOrigin)) {
+        try {
+          iframe.contentWindow.postMessage(
+            { type: 'SOLARITHM_SSO_LOGOUT' },
+            targetOrigin
+          );
+        } catch (err) {
+          console.warn('[AppLauncher] Failed to broadcast SSO logout to satellite:', err);
+        }
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener('solarithm_sso_logout_request', broadcastLogoutToSatellites);
+    return () => {
+      window.removeEventListener('solarithm_sso_logout_request', broadcastLogoutToSatellites);
+    };
+  }, [broadcastLogoutToSatellites]);
+
+  // Universe-to-Satellite postMessage SSO & Activity Bridge
+  useEffect(() => {
+    let isMounted = true;
+
+    const mintSatelliteCustomToken = async (
+      idToken: string,
+      origin: string,
+      appId: string
+    ): Promise<string | null> => {
+      if (functions) {
+        try {
+          const callable = httpsCallable<
+            { idToken: string; origin: string; appId: string },
+            { customToken?: string; token?: string } | string
+          >(functions, 'mintSatelliteSsoToken');
+          const res = await callable({ idToken, origin, appId });
+          const data = res.data;
+          if (typeof data === 'string' && data) return data;
+          if (data && typeof data === 'object') {
+            if (data.customToken) return data.customToken;
+            if (data.token) return data.token;
+          }
+        } catch (callableErr: any) {
+          const code = String(callableErr?.code || '').toLowerCase();
+          if (code === 'functions/unauthenticated' || code === 'functions/permission-denied') {
+            throw callableErr;
+          }
+          // Fall through to HTTP endpoint fallback if deployed as onRequest
+        }
+      }
+
+      const region = process.env.NEXT_PUBLIC_FIREBASE_FUNCTIONS_REGION || 'us-central1';
+      const projectId = auth?.app?.options?.projectId || 'solarithm-master';
+      const functionUrl =
+        process.env.NEXT_PUBLIC_SSO_FUNCTION_URL ||
+        `https://${region}-${projectId}.cloudfunctions.net/mintSatelliteSsoToken`;
+
+      const response = await fetch(functionUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`
+        },
+        body: JSON.stringify({ idToken, origin, appId })
+      });
+
+      if (!response.ok) {
+        throw new Error(`mintSatelliteSsoToken failed (${response.status})`);
+      }
+
+      const json = await response.json();
+      const payload = json?.result ?? json?.data ?? json;
+      if (typeof payload === 'string' && payload) return payload;
+      return payload?.customToken || payload?.token || null;
+    };
+
+    const handleWindowMessage = async (event: MessageEvent) => {
+      if (!event.origin || event.origin === 'null') return;
+      if (!allowedOriginsRef.current.has(event.origin)) return;
+
+      const msgData = event.data;
+      if (!msgData || typeof msgData !== 'object') return;
+      const msgType = (msgData as { type?: unknown }).type;
+      if (typeof msgType !== 'string') return;
+
+      // Verify message came from one of our registered open tab iframes
+      const matchingTab = openTabsRef.current.find((tab) => {
+        const iframeEl = iframeRefs.current[tab.id];
+        return Boolean(iframeEl?.contentWindow && iframeEl.contentWindow === event.source);
+      });
+      if (!matchingTab) return;
+
+      if (msgType === 'SOLARITHM_IFRAME_ACTIVITY') {
+        recordActivity();
+        window.dispatchEvent(new CustomEvent(IFRAME_ACTIVITY_EVENT));
+        return;
+      }
+
+      if (msgType === 'SOLARITHM_SSO_READY') {
+        const targetIframe = iframeRefs.current[matchingTab.id];
+        const targetWindow = targetIframe?.contentWindow;
+        if (!targetWindow) return;
+
+        try {
+          const idToken = await auth?.currentUser?.getIdToken();
+          if (!idToken || !isMounted) return;
+
+          const customToken = await mintSatelliteCustomToken(
+            idToken,
+            event.origin,
+            matchingTab.appId
+          );
+          if (!customToken || !isMounted) return;
+
+          // Ensure tab & iframe remained mounted across the async token exchange
+          const currentIframe = iframeRefs.current[matchingTab.id];
+          if (!currentIframe?.contentWindow || currentIframe.contentWindow !== targetWindow) {
+            return;
+          }
+
+          targetWindow.postMessage(
+            {
+              type: 'SOLARITHM_SSO_TOKEN',
+              customToken,
+              theme: themeRef.current
+            },
+            event.origin
+          );
+        } catch (err) {
+          console.warn('[AppLauncher] Satellite SSO token exchange error:', err);
+        }
+      }
+    };
+
+    window.addEventListener('message', handleWindowMessage);
+    return () => {
+      isMounted = false;
+      window.removeEventListener('message', handleWindowMessage);
+    };
+  }, []);
+
   // Open an application in a Chrome-style tab
   const handleOpenInTab = (app: AppDocument) => {
     if (!app.url || app.url === '#') return;
@@ -184,8 +516,14 @@ export default function AppLauncher({
   // Close an active or background tab
   const handleCloseTab = (e: React.MouseEvent, tabId: string) => {
     e.stopPropagation();
+    delete iframeRefs.current[tabId];
     const remaining = openTabs.filter((t) => t.id !== tabId);
     setOpenTabs(remaining);
+    setIframeLoading((prev) => {
+      const next = { ...prev };
+      delete next[tabId];
+      return next;
+    });
 
     if (activeTabId === tabId) {
       if (remaining.length > 0) {
@@ -205,37 +543,28 @@ export default function AppLauncher({
     setIframeLoading((prev) => ({ ...prev, [activeTabId]: true }));
   };
 
-  // Pop out tab in dedicated external browser window
-  const handlePopOutCurrentTab = (url?: string) => {
-    const targetUrl = url || openTabs.find((t) => t.id === activeTabId)?.url;
-    if (!targetUrl || targetUrl === '#') return;
-    try {
-      window.open(targetUrl, '_blank', 'noopener,noreferrer');
-    } catch {
-      // fallback
-    }
-  };
-
   const activeTab = useMemo(() => {
     return openTabs.find((t) => t.id === activeTabId) || null;
   }, [openTabs, activeTabId]);
 
   return (
     <div
-      className={`w-full flex flex-col transition-all duration-200 ${
+      className={`w-full h-full flex-1 flex flex-col min-h-0 transition-all duration-200 ${
         isFullscreen
-          ? 'fixed inset-0 z-50 bg-white dark:bg-[#121212] p-2'
-          : 'space-y-4'
+          ? 'fixed inset-0 z-50 bg-white dark:bg-[#121212] p-1.5'
+          : activeTab
+            ? 'gap-0'
+            : 'gap-2.5'
       }`}
     >
       {/* 1. Chrome-Style Browser Tab Strip */}
-      <div className="bg-gray-100 dark:bg-[#16181D] border border-gray-200 dark:border-[#262A33] rounded-t-2xl px-2 pt-2 flex items-center justify-between gap-2 overflow-x-auto select-none shadow-xs">
+      <div className="bg-gray-100 dark:bg-[#16181D] border border-gray-200 dark:border-[#262A33] rounded-t-2xl px-2 pt-1.5 flex items-center justify-between gap-2 overflow-x-auto select-none shadow-xs shrink-0">
         {/* Left Tabs List */}
         <div className="flex items-center space-x-1.5 flex-1 min-w-0 overflow-x-auto scrollbar-none py-0.5">
           {/* App Catalog / Launchpad Tab */}
           <button
             onClick={() => setActiveTabId(null)}
-            className={`flex items-center space-x-2 px-3.5 py-2 rounded-t-xl text-xs font-semibold transition-all shrink-0 cursor-pointer ${
+            className={`flex items-center space-x-2 px-3.5 py-1.5 rounded-t-xl text-xs font-semibold transition-all shrink-0 cursor-pointer ${
               activeTabId === null
                 ? 'bg-white dark:bg-[#1E232A] text-gray-900 dark:text-white shadow-sm border-t-2 border-[#D4AF37]'
                 : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-200/60 dark:hover:bg-[#20252E]'
@@ -255,7 +584,7 @@ export default function AppLauncher({
               <div
                 key={tab.id}
                 onClick={() => setActiveTabId(tab.id)}
-                className={`group flex items-center space-x-2 px-3.5 py-2 rounded-t-xl text-xs font-medium transition-all shrink-0 cursor-pointer max-w-[200px] sm:max-w-[240px] border-t-2 ${
+                className={`group flex items-center space-x-2 px-3.5 py-1.5 rounded-t-xl text-xs font-medium transition-all shrink-0 cursor-pointer max-w-[200px] sm:max-w-[240px] border-t-2 ${
                   isActive
                     ? 'bg-white dark:bg-[#1E232A] text-gray-900 dark:text-white shadow-sm border-[#D4AF37]'
                     : 'bg-gray-200/40 dark:bg-[#181B22] text-gray-600 dark:text-gray-400 hover:bg-gray-200/80 dark:hover:bg-[#20252E] border-transparent'
@@ -269,7 +598,7 @@ export default function AppLauncher({
                 <button
                   type="button"
                   onClick={(e) => handleCloseTab(e, tab.id)}
-                  className="p-1 rounded-md text-gray-400 hover:text-rose-500 hover:bg-rose-500/10 transition-colors shrink-0"
+                  className="p-0.5 rounded-md text-gray-400 hover:text-rose-500 hover:bg-rose-500/10 transition-colors shrink-0"
                   title="Close Tab"
                 >
                   <X className="w-3 h-3" />
@@ -281,7 +610,7 @@ export default function AppLauncher({
           {/* New Tab Button (+) */}
           <button
             onClick={() => setActiveTabId(null)}
-            className="p-2 rounded-lg text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white hover:bg-gray-200 dark:hover:bg-[#20252E] transition-colors shrink-0 cursor-pointer"
+            className="p-1.5 rounded-lg text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white hover:bg-gray-200 dark:hover:bg-[#20252E] transition-colors shrink-0 cursor-pointer"
             title="Open App Catalog (New Tab)"
           >
             <Plus className="w-4 h-4" />
@@ -290,20 +619,13 @@ export default function AppLauncher({
 
         {/* Right Tab Strip Controls (Active Tab Actions) */}
         {activeTab && (
-          <div className="flex items-center space-x-1 shrink-0 pb-1.5 pr-1">
+          <div className="flex items-center space-x-1 shrink-0 pb-1 pr-1">
             <button
               onClick={handleReloadCurrentTab}
               className="p-1.5 rounded-lg text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white hover:bg-gray-200 dark:hover:bg-[#252A35] transition-colors cursor-pointer"
               title="Reload Frame"
             >
               <RotateCcw className="w-4 h-4" />
-            </button>
-            <button
-              onClick={() => handlePopOutCurrentTab()}
-              className="p-1.5 rounded-lg text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white hover:bg-gray-200 dark:hover:bg-[#252A35] transition-colors cursor-pointer"
-              title="Open in Dedicated Window"
-            >
-              <ExternalLink className="w-4 h-4" />
             </button>
             <button
               onClick={() => setIsFullscreen(!isFullscreen)}
@@ -317,11 +639,11 @@ export default function AppLauncher({
       </div>
 
       {/* 2. TAB CONTENT VIEW */}
-      {!activeTab ? (
+      {!activeTab && (
         /* ================= LAUNCHPAD CATALOG VIEW ================= */
-        <div className="space-y-5 animate-fade-in">
+        <div className="flex-1 overflow-y-auto space-y-3.5 animate-fade-in min-h-0">
           {/* Streamlined Launchpad Control Bar */}
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-white dark:bg-[#1A1D24] border border-gray-200 dark:border-[#2A2F3A] rounded-xl px-3.5 py-2.5 shadow-sm transition-colors">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 bg-white dark:bg-[#1A1D24] border border-gray-200 dark:border-[#2A2F3A] rounded-xl px-3 py-2 shadow-sm transition-colors">
             <div className="relative flex-1 min-w-[200px] max-w-md">
               <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
               <input
@@ -403,17 +725,17 @@ export default function AppLauncher({
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
               {visibleApps.map((app) => (
                 <div
                   key={app.id}
-                  className="bg-white dark:bg-[#161616] border border-gray-200 dark:border-[#27272a] hover:border-[#D4AF37]/50 rounded-2xl p-5 shadow-sm transition-all flex flex-col justify-between group"
+                  className="bg-white dark:bg-[#161616] border border-gray-200 dark:border-[#27272a] hover:border-[#D4AF37]/50 rounded-2xl p-4 shadow-sm transition-all flex flex-col justify-between group"
                 >
                   <div>
-                    <div className="flex items-start justify-between gap-3 mb-3">
+                    <div className="flex items-start justify-between gap-3 mb-2.5">
                       <div className="flex items-center space-x-3">
-                        <div className="w-10 h-10 rounded-xl bg-gray-100 dark:bg-[#222226] border border-gray-200 dark:border-[#333338] flex items-center justify-center text-[#D4AF37] group-hover:border-[#D4AF37]/40 transition-colors">
-                          <Zap className="w-5 h-5 text-[#D4AF37]" />
+                        <div className="w-9 h-9 rounded-xl bg-gray-100 dark:bg-[#222226] border border-gray-200 dark:border-[#333338] flex items-center justify-center text-[#D4AF37] group-hover:border-[#D4AF37]/40 transition-colors">
+                          <Zap className="w-4 h-4 text-[#D4AF37]" />
                         </div>
                         <div>
                           <h3 className="font-bold text-sm text-gray-900 dark:text-white group-hover:text-[#D4AF37] transition-colors">
@@ -429,31 +751,22 @@ export default function AppLauncher({
                       </span>
                     </div>
 
-                    <p className="text-xs text-gray-600 dark:text-gray-400 line-clamp-3 mb-4 leading-relaxed">
+                    <p className="text-xs text-gray-600 dark:text-gray-400 line-clamp-3 mb-3.5 leading-relaxed">
                       {app.description}
                     </p>
                   </div>
 
-                  <div className="pt-3 border-t border-gray-100 dark:border-[#242428] flex items-center justify-between gap-2">
-                    <button
-                      onClick={() => handlePopOutCurrentTab(app.url)}
-                      disabled={!app.url || app.url === '#'}
-                      className="p-2 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-[#222222] transition-colors"
-                      title="Open in New Window"
-                    >
-                      <ExternalLink className="w-4 h-4" />
-                    </button>
-
+                  <div className="pt-3 border-t border-gray-100 dark:border-[#242428]">
                     <button
                       onClick={() => handleOpenInTab(app)}
                       disabled={!app.url || app.url === '#'}
-                      className={`inline-flex items-center space-x-1.5 px-4 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                      className={`w-full inline-flex items-center justify-center space-x-1.5 px-4 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
                         app.url && app.url !== '#'
                           ? 'bg-[#D4AF37] hover:bg-[#e5be3e] text-black shadow-sm'
                           : 'bg-gray-100 dark:bg-[#222222] text-gray-400 cursor-not-allowed'
                       }`}
                     >
-                      <span>Open in In-App Tab</span>
+                      <span>Open Application</span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
@@ -462,74 +775,75 @@ export default function AppLauncher({
             </div>
           )}
         </div>
-      ) : (
-        /* ================= EMBEDDED IFRAME BROWSER TAB VIEW ================= */
-        <div className="flex-1 flex flex-col bg-white dark:bg-[#1A1D24] border border-gray-200 dark:border-[#262A33] rounded-b-2xl shadow-sm overflow-hidden min-h-[500px]">
+      )}
+
+      {/* ================= EMBEDDED IFRAME BROWSER TAB VIEW (PERSISTENT MOUNT) ================= */}
+      {openTabs.length > 0 && (
+        <div
+          className={
+            activeTab
+              ? 'flex-1 flex flex-col min-h-0 bg-white dark:bg-[#1A1D24] border border-t-0 border-gray-200 dark:border-[#262A33] rounded-b-2xl shadow-sm overflow-hidden'
+              : 'hidden'
+          }
+        >
           {/* Browser Address / Security Toolbar */}
-          <div className="px-4 py-2.5 bg-gray-50 dark:bg-[#14171E] border-b border-gray-200 dark:border-[#262A33] flex items-center justify-between gap-3">
-            <div className="flex items-center space-x-2 flex-1 min-w-0">
-              <span className="p-1 rounded bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 shrink-0">
-                <ShieldCheck className="w-3.5 h-3.5" />
-              </span>
-              <div className="flex items-center space-x-2 bg-white dark:bg-[#1F232B] border border-gray-200 dark:border-[#2E3440] px-3 py-1 rounded-lg flex-1 min-w-0">
-                <span className="text-[11px] font-semibold text-gray-800 dark:text-gray-200 shrink-0">
-                  {activeTab.title}
+          {activeTab && (
+            <div className="px-3 py-1.5 bg-gray-50 dark:bg-[#14171E] border-b border-gray-200 dark:border-[#262A33] flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center space-x-2 flex-1 min-w-0">
+                <span className="p-1 rounded bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 shrink-0">
+                  <ShieldCheck className="w-3.5 h-3.5" />
                 </span>
-                <span className="text-gray-400 dark:text-gray-600">·</span>
-                <span className="text-[11px] font-mono text-gray-500 dark:text-gray-400 truncate">
-                  {activeTab.url}
-                </span>
+                <div className="flex items-center space-x-2 bg-white dark:bg-[#1F232B] border border-gray-200 dark:border-[#2E3440] px-2.5 py-1 rounded-lg flex-1 min-w-0">
+                  <span className="text-[11px] font-semibold text-gray-800 dark:text-gray-200 shrink-0">
+                    {activeTab.title}
+                  </span>
+                  <span className="text-gray-400 dark:text-gray-600">·</span>
+                  <span className="text-[11px] font-mono text-gray-500 dark:text-gray-400 truncate">
+                    {activeTab.url}
+                  </span>
+                </div>
               </div>
             </div>
+          )}
 
-            <div className="flex items-center space-x-2 shrink-0">
-              <button
-                onClick={() => handlePopOutCurrentTab()}
-                className="flex items-center space-x-1.5 px-3 py-1 rounded-lg bg-gray-100 dark:bg-[#222630] hover:bg-gray-200 dark:hover:bg-[#2B303D] text-gray-700 dark:text-gray-300 text-xs font-medium transition-colors cursor-pointer"
-                title="Pop out into a new window"
-              >
-                <ExternalLink className="w-3.5 h-3.5 text-[#D4AF37]" />
-                <span className="hidden sm:inline">Pop Out</span>
-              </button>
-            </div>
-          </div>
+          {/* Iframe Container (all open tabs stay mounted to preserve SSO & state) */}
+          <div className="relative flex-1 w-full h-full min-h-0 bg-white dark:bg-[#101216] overflow-hidden">
+            {openTabs.map((tab) => {
+              const isTabActive = tab.id === activeTabId;
+              return (
+                <div
+                  key={`${tab.id}-${tab.iframeKey}`}
+                  className={isTabActive ? 'relative w-full h-full' : 'hidden'}
+                >
+                  {iframeLoading[tab.id] && (
+                    <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-white/80 dark:bg-[#121212]/80 backdrop-blur-xs">
+                      <span className="h-8 w-8 border-2 border-[#D4AF37]/30 border-t-[#D4AF37] rounded-full animate-spin mb-3" />
+                      <span className="text-xs text-gray-600 dark:text-gray-300 font-medium">
+                        Connecting to {tab.title}...
+                      </span>
+                    </div>
+                  )}
 
-          {/* Iframe Container */}
-          <div className="relative flex-1 w-full bg-white dark:bg-[#101216] min-h-[550px] h-[calc(100vh-220px)] overflow-hidden">
-            {iframeLoading[activeTab.id] && (
-              <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-white/80 dark:bg-[#121212]/80 backdrop-blur-xs">
-                <span className="h-8 w-8 border-2 border-[#D4AF37]/30 border-t-[#D4AF37] rounded-full animate-spin mb-3" />
-                <span className="text-xs text-gray-600 dark:text-gray-300 font-medium">
-                  Connecting to {activeTab.title}...
-                </span>
-              </div>
-            )}
-
-            <iframe
-              key={activeTab.iframeKey}
-              src={activeTab.url}
-              title={activeTab.title}
-              sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
-              allow="camera; microphone; geolocation; clipboard-read; clipboard-write; fullscreen"
-              className="w-full h-full border-0"
-              onLoad={() => {
-                setIframeLoading((prev) => ({ ...prev, [activeTab.id]: false }));
-              }}
-            />
-
-            {/* Bottom Fallback Notice for Framing Restrictions */}
-            <div className="absolute bottom-2 right-2 z-10 max-w-sm bg-white/95 dark:bg-[#1E232A]/95 border border-gray-200 dark:border-[#333842] shadow-lg rounded-xl p-2.5 text-[11px] text-gray-600 dark:text-gray-300 flex items-center justify-between gap-2">
-              <div className="flex items-center space-x-1.5 truncate">
-                <Info className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
-                <span className="truncate">Blank or blocked screen?</span>
-              </div>
-              <button
-                onClick={() => handlePopOutCurrentTab()}
-                className="font-bold text-[#D4AF37] hover:underline shrink-0 cursor-pointer"
-              >
-                Open in New Window
-              </button>
-            </div>
+                  <iframe
+                    ref={(el) => {
+                      if (el) {
+                        iframeRefs.current[tab.id] = el;
+                      } else {
+                        delete iframeRefs.current[tab.id];
+                      }
+                    }}
+                    src={tab.url}
+                    title={tab.title}
+                    sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
+                    allow="camera; microphone; geolocation; clipboard-read; clipboard-write; fullscreen"
+                    className="w-full h-full border-0"
+                    onLoad={() => {
+                      setIframeLoading((prev) => ({ ...prev, [tab.id]: false }));
+                    }}
+                  />
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

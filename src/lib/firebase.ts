@@ -1,6 +1,7 @@
 import { initializeApp, getApps, getApp, FirebaseApp } from "firebase/app";
 import { initializeFirestore, getFirestore, Firestore } from "firebase/firestore";
-import { getAuth, Auth } from "firebase/auth";
+import { initializeAuth, browserSessionPersistence, getAuth, Auth } from "firebase/auth";
+import { getFunctions, Functions } from "firebase/functions";
 
 const firebaseConfig = {
   apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || "AIzaSyBMQYHq8sqI9eiDEqiImNAjiRrCuLJoTMQ",
@@ -14,6 +15,9 @@ const firebaseConfig = {
 let app: FirebaseApp;
 let db: Firestore;
 let auth: Auth;
+let functions: Functions;
+
+const functionsRegion = process.env.NEXT_PUBLIC_FIREBASE_FUNCTIONS_REGION;
 
 try {
   app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
@@ -21,8 +25,7 @@ try {
   db = initializeFirestore(app, {
     experimentalForceLongPolling: true,
   });
-  auth = getAuth(app);
-} catch (initErr) {
+} catch {
   app = getApp();
   try {
     db = initializeFirestore(app, {
@@ -31,7 +34,16 @@ try {
   } catch {
     db = getFirestore(app);
   }
+}
+
+try {
+  auth = initializeAuth(app, {
+    persistence: browserSessionPersistence,
+  });
+} catch {
   auth = getAuth(app);
 }
 
-export { app, db, auth };
+functions = functionsRegion ? getFunctions(app, functionsRegion) : getFunctions(app);
+
+export { app, db, auth, functions };

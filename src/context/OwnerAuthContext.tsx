@@ -133,6 +133,7 @@ export function isOfficialWorkEmailForRecord(cleanEmail: string, docData: any): 
 
   const officialWorkEmails = [
     docData?.email,
+    docData?.Email,
     docData?.officialWorkEmail,
     docData?.officialEmail,
     docData?.workEmail
@@ -193,6 +194,7 @@ export interface OwnerLookupMatch {
   docData: any | null;
   source: 'users' | 'employees' | null;
   docId: string | null;
+  permissionDenied?: boolean;
 }
 
 /**
@@ -207,8 +209,21 @@ export async function findOwnerRecordAcrossCollections(
 ): Promise<OwnerLookupMatch> {
   const cleanEmail = (emailToSearch || '').trim().toLowerCase();
   if (!cleanEmail || !dbInstance) {
-    return { isOwner: false, docData: null, source: null, docId: null };
+    return { isOwner: false, docData: null, source: null, docId: null, permissionDenied: false };
   }
+
+  let hadPermissionDenied = false;
+
+  const isPermissionErr = (e: any) => {
+    const errCode = String(e?.code || '').toLowerCase();
+    const errMsg = String(e?.message || '').toLowerCase();
+    return (
+      errCode.includes('permission-denied') ||
+      errMsg.includes('permission-denied') ||
+      errMsg.includes('missing or insufficient permissions') ||
+      errMsg.includes('insufficient permissions')
+    );
+  };
 
   const isNetworkErr = (e: any) => {
     const errMsg = String(e?.message || e?.code || e || '').toLowerCase();
@@ -243,7 +258,11 @@ export async function findOwnerRecordAcrossCollections(
         return { source: collName, docId: firstDoc.id, docData: firstDoc.data() };
       }
     } catch (e: any) {
-      console.warn(`[OwnerAuth] Query ${collName}.${fieldName} notice:`, e);
+      if (isPermissionErr(e)) {
+        hadPermissionDenied = true;
+      } else {
+        console.warn(`[OwnerAuth] Query ${collName}.${fieldName} notice:`, e);
+      }
       if (isNetworkErr(e)) {
         throw e;
       }
@@ -268,6 +287,30 @@ export async function findOwnerRecordAcrossCollections(
 
   let empMatch = empResults.find((res) => res && res.docData) || null;
   let userMatch = userResults.find((res) => res && res.docData) || null;
+
+  // Case-insensitive fallback scan in /employees if exact queries found nothing and reads are permitted
+  if (!empMatch && !hadPermissionDenied) {
+    try {
+      const allEmpsSnap = await getDocs(collection(dbInstance, COLLECTIONS.EMPLOYEES));
+      const fallbackFields = [...emailFields, 'Email', 'Official Work Email', 'Personal Email'];
+      for (const docSnap of allEmpsSnap.docs) {
+        const d = docSnap.data();
+        const matchesAny = fallbackFields.some(
+          (f) => String(d?.[f] || '').trim().toLowerCase() === cleanEmail
+        );
+        if (matchesAny) {
+          empMatch = { source: 'employees', docId: docSnap.id, docData: d };
+          if (!isRecordDeactivated(d)) break;
+        }
+      }
+    } catch (scanErr: any) {
+      if (isPermissionErr(scanErr)) {
+        hadPermissionDenied = true;
+      } else if (isNetworkErr(scanErr)) {
+        throw scanErr;
+      }
+    }
+  }
 
   // Fail-safe owner anchor resolution for the 6 verified owner emails:
   // If searched by personal email (e.g. jayjalpa2002@gmail.com) and Firestore hasn't indexed
@@ -296,14 +339,18 @@ export async function findOwnerRecordAcrossCollections(
         }
       }
     } catch (anchorErr: any) {
-      if (isNetworkErr(anchorErr)) throw anchorErr;
+      if (isPermissionErr(anchorErr)) {
+        hadPermissionDenied = true;
+      } else if (isNetworkErr(anchorErr)) {
+        throw anchorErr;
+      }
     }
   }
 
   // Reject ONLY non-owner accounts if authoritative /employees record is explicitly deactivated
   const empIsOwner = empMatch ? (isOwnerRecord(empMatch.docData) || Boolean(matchedAnchor)) : false;
   if (empMatch && !empIsOwner && isRecordDeactivated(empMatch.docData)) {
-    return { isOwner: false, docData: empMatch.docData, source: 'employees', docId: empMatch.docId };
+    return { isOwner: false, docData: empMatch.docData, source: 'employees', docId: empMatch.docId, permissionDenied: false };
   }
 
   // Merge `/users` auth metadata underneath authoritative `/employees` HR/profile SSOT
@@ -313,7 +360,8 @@ export async function findOwnerRecordAcrossCollections(
       isOwner: isOwnerRecord(mergedData) || Boolean(matchedAnchor),
       docData: mergedData,
       source: 'employees',
-      docId: empMatch.docId
+      docId: empMatch.docId,
+      permissionDenied: false
     };
   }
 
@@ -322,20 +370,22 @@ export async function findOwnerRecordAcrossCollections(
       isOwner: isOwnerRecord(empMatch.docData) || Boolean(matchedAnchor),
       docData: empMatch.docData,
       source: 'employees',
-      docId: empMatch.docId
+      docId: empMatch.docId,
+      permissionDenied: false
     };
   }
 
   if (userMatch) {
     const userIsOwner = isOwnerRecord(userMatch.docData) || Boolean(matchedAnchor);
     if (!userIsOwner && isRecordDeactivated(userMatch.docData)) {
-      return { isOwner: false, docData: userMatch.docData, source: 'users', docId: userMatch.docId };
+      return { isOwner: false, docData: userMatch.docData, source: 'users', docId: userMatch.docId, permissionDenied: false };
     }
     return {
       isOwner: userIsOwner,
       docData: userMatch.docData,
       source: 'users',
-      docId: userMatch.docId
+      docId: userMatch.docId,
+      permissionDenied: false
     };
   }
 
@@ -357,11 +407,12 @@ export async function findOwnerRecordAcrossCollections(
         isAnchorFallback: true
       },
       source: null,
-      docId: null
+      docId: null,
+      permissionDenied: hadPermissionDenied
     };
   }
 
-  return { isOwner: false, docData: null, source: null, docId: null };
+  return { isOwner: false, docData: null, source: null, docId: null, permissionDenied: hadPermissionDenied };
 }
 
 /**
@@ -513,6 +564,7 @@ interface OwnerAuthContextType {
   loginAsExecutive: (email: string, name?: string) => Promise<void>;
   forceShowLogin: () => void;
   verifyAndAuthorizeUser: (user: User) => Promise<boolean>;
+  setManualAuthInProgress: (busy: boolean) => void;
 }
 
 const OwnerAuthContext = createContext<OwnerAuthContextType | undefined>(undefined);
@@ -552,6 +604,11 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
 
   const isMountedRef = useRef(true);
   const statusRef = useRef<AuthStatus>(status);
+  const manualAuthInProgressRef = useRef(false);
+
+  const setManualAuthInProgress = useCallback((busy: boolean) => {
+    manualAuthInProgressRef.current = busy;
+  }, []);
 
   useEffect(() => {
     statusRef.current = status;
@@ -570,6 +627,13 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setAuthorizedOwner = useCallback((user: User | any, profile: OwnerProfile) => {
+    try {
+      if (typeof window !== 'undefined') {
+        window.sessionStorage.setItem('solarithm_window_session', 'active');
+      }
+    } catch {
+      // sessionStorage unavailable
+    }
     setAuthUser(user || null);
     setOwnerProfile({ ...profile, status: 'active', active: true });
     setDeniedEmail(null);
@@ -582,6 +646,13 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setAuthorizedEmployee = useCallback((user: User | any, profile: OwnerProfile) => {
+    try {
+      if (typeof window !== 'undefined') {
+        window.sessionStorage.setItem('solarithm_window_session', 'active');
+      }
+    } catch {
+      // sessionStorage unavailable
+    }
     const role = profile?.role || profile?.designation || profile?.assignedRole || 'employee';
     setAuthUser(user || null);
     setOwnerProfile(profile || { role });
@@ -664,15 +735,37 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
       // Authoritative merge: /employees HR fields override partial /users auth fields
       let mergedDocData: any = null;
       let resolvedDocId = user.uid;
-      if (collectionMatch?.docData && userDocResult?.data) {
+      let resolvedCollectionMatch = collectionMatch;
+
+      if (!resolvedCollectionMatch?.docData && userDocResult?.data) {
+        const linkedEmpId = String(userDocResult.data.employeeId || userDocResult.data.empId || '').trim();
+        if (linkedEmpId) {
+          try {
+            const empByIdSnap = await getDoc(doc(db, COLLECTIONS.EMPLOYEES, linkedEmpId));
+            if (empByIdSnap.exists()) {
+              const empData = empByIdSnap.data();
+              resolvedCollectionMatch = {
+                isOwner: isOwnerRecord(empData),
+                docData: empData,
+                source: 'employees',
+                docId: empByIdSnap.id
+              };
+            }
+          } catch {
+            // ignore fallback lookup errors
+          }
+        }
+      }
+
+      if (resolvedCollectionMatch?.docData && userDocResult?.data) {
         mergedDocData = {
           ...userDocResult.data,
-          ...collectionMatch.docData
+          ...resolvedCollectionMatch.docData
         };
-        resolvedDocId = collectionMatch.docId || userDocResult.id;
-      } else if (collectionMatch?.docData) {
-        mergedDocData = collectionMatch.docData;
-        resolvedDocId = collectionMatch.docId || user.uid;
+        resolvedDocId = resolvedCollectionMatch.docId || userDocResult.id;
+      } else if (resolvedCollectionMatch?.docData) {
+        mergedDocData = resolvedCollectionMatch.docData;
+        resolvedDocId = resolvedCollectionMatch.docId || user.uid;
       } else if (userDocResult?.data) {
         mergedDocData = userDocResult.data;
         resolvedDocId = userDocResult.id;
@@ -680,7 +773,7 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
 
       const resolvedIsOwner =
         isKnownOwnerEmail(cleanEmail) ||
-        Boolean(collectionMatch?.isOwner) ||
+        Boolean(resolvedCollectionMatch?.isOwner) ||
         (mergedDocData ? isOwnerRecord(mergedDocData) : false);
 
       foundRole = resolvedIsOwner
@@ -696,10 +789,10 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
       // Reject explicitly deactivated/inactive employee accounts ONLY for non-owners
       if (
         !resolvedIsOwner &&
-        ((collectionMatch?.docData && isRecordDeactivated(collectionMatch.docData)) ||
-          (!collectionMatch?.docData && userDocResult?.data && isRecordDeactivated(userDocResult.data)))
+        ((resolvedCollectionMatch?.docData && isRecordDeactivated(resolvedCollectionMatch.docData)) ||
+          (!resolvedCollectionMatch?.docData && userDocResult?.data && isRecordDeactivated(userDocResult.data)))
       ) {
-        const deactivatedDoc = collectionMatch?.docData || userDocResult?.data;
+        const deactivatedDoc = resolvedCollectionMatch?.docData || userDocResult?.data;
         const deactivatedRole = foundRole || 'inactive';
         const resolvedDeniedEmail = user.email || cleanEmail || deactivatedDoc?.email || null;
         const resolvedDeniedUid = user.uid || null;
@@ -738,12 +831,12 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
           };
           await mirrorOwnerToUsers(db, mergedDocData.email || cleanEmail, mergedDocData, user.uid);
           if (
-            collectionMatch?.source === 'employees' &&
-            collectionMatch?.docId &&
+            resolvedCollectionMatch?.source === 'employees' &&
+            resolvedCollectionMatch?.docId &&
             (mergedDocData.status !== 'active' || mergedDocData.active !== true)
           ) {
             await setDoc(
-              doc(db, COLLECTIONS.EMPLOYEES, collectionMatch.docId),
+              doc(db, COLLECTIONS.EMPLOYEES, resolvedCollectionMatch.docId),
               {
                 status: 'active',
                 active: true,
@@ -814,15 +907,20 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
 
         const empRole = mergedDocData.role || mergedDocData.designation || foundRole || 'employee';
         const empProfile: OwnerProfile = {
+          ...mergedDocData,
           id: resolvedDocId,
           uid: user.uid,
-          email: mergedDocData.email || cleanEmail,
+          email:
+            mergedDocData.email ||
+            mergedDocData.officialWorkEmail ||
+            mergedDocData.officialEmail ||
+            cleanEmail,
           name: mergedDocData.name || mergedDocData.employeeName || user.displayName || cleanEmail,
           role: empRole,
           department: mergedDocData.department || 'General',
           designation: mergedDocData.designation || 'Staff',
           employeeId: mergedDocData.employeeId || mergedDocData.empId || resolvedDocId,
-          ...mergedDocData
+          status: mergedDocData.status || 'active'
         };
 
         await mirrorAccountToUsers(db, cleanEmail, mergedDocData, user.uid);
@@ -905,6 +1003,15 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
   // Inactivity expiry: same teardown as a manual sign-out, plus a notice so
   // the login screen can explain why the user is there.
   const expireSession = useCallback(async (message: string = INACTIVITY_LOGOUT_MESSAGE) => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('solarithm_sso_logout_request'));
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      try {
+        window.sessionStorage.removeItem('solarithm_window_session');
+      } catch {
+        // sessionStorage unavailable
+      }
+    }
     setAuthNotice(message);
     clearSessionCaches();
     try {
@@ -920,6 +1027,7 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
       setDeniedEmail(null);
       setDeniedUid(null);
       setDetectedRole(null);
+      setPortalMode(null);
       setAuthError(null);
       setStatus('unauthenticated');
     }
@@ -948,14 +1056,42 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
       const isRestoredSession = isInitialCallback;
       isInitialCallback = false;
 
+      if (manualAuthInProgressRef.current) {
+        return;
+      }
+
       if (user) {
-        if (
-          isRestoredSession &&
-          typeof window !== 'undefined' &&
-          isSessionStale(window.localStorage, Date.now())
-        ) {
-          await expireSession();
-          return;
+        if (isRestoredSession && typeof window !== 'undefined') {
+          let hasWindowSession = false;
+          try {
+            hasWindowSession = window.sessionStorage.getItem('solarithm_window_session') === 'active';
+          } catch {
+            hasWindowSession = false;
+          }
+
+          if (!hasWindowSession) {
+            try {
+              await fbSignOut(auth);
+            } catch (signOutErr) {
+              console.warn('[OwnerAuth] Sign out error clearing closed-window session:', signOutErr);
+            }
+            if (isMountedRef.current) {
+              setAuthUser(null);
+              setOwnerProfile(null);
+              setDeniedEmail(null);
+              setDeniedUid(null);
+              setDetectedRole(null);
+              setPortalMode(null);
+              setAuthError(null);
+              setStatus('unauthenticated');
+            }
+            return;
+          }
+
+          if (isSessionStale(window.localStorage, Date.now())) {
+            await expireSession();
+            return;
+          }
         }
         try {
           await verifyAndAuthorizeUser(user);
@@ -980,6 +1116,15 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
   }, [verifyAndAuthorizeUser, expireSession]);
 
   const signOut = useCallback(async () => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('solarithm_sso_logout_request'));
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      try {
+        window.sessionStorage.removeItem('solarithm_window_session');
+      } catch {
+        // sessionStorage unavailable
+      }
+    }
     try {
       if (auth) {
         await fbSignOut(auth);
@@ -1032,7 +1177,8 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
         setAuthorizedEmployee,
         loginAsExecutive,
         forceShowLogin,
-        verifyAndAuthorizeUser
+        verifyAndAuthorizeUser,
+        setManualAuthInProgress
       }}
     >
       {children}

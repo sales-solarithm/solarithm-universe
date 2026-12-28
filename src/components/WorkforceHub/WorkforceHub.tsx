@@ -23,6 +23,7 @@ export interface WorkforceHubProps {
   setUsers?: React.Dispatch<React.SetStateAction<any[]>>;
   clients?: any[];
   projects?: any[];
+  isLoading?: boolean;
   onNavigateToSalaryStudio?: (employeeId?: string) => void;
   currentEmail?: string;
   currentRole?: string;
@@ -35,6 +36,7 @@ export default function WorkforceHub({
   setUsers: externalSetUsers,
   clients = [],
   projects = [],
+  isLoading = false,
   onNavigateToSalaryStudio,
   currentEmail = 'owner@solarithmdesign.com',
   currentRole = 'admin'
@@ -42,7 +44,7 @@ export default function WorkforceHub({
   const [internalUsers, setInternalUsers] = useState<any[]>([]);
 
   React.useEffect(() => {
-    if (!externalUsers || externalUsers.length === 0) {
+    if (externalUsers === undefined) {
       const unsub = onSnapshot(
         collection(db, COLLECTIONS.USERS),
         (snap) => {
@@ -56,7 +58,7 @@ export default function WorkforceHub({
     }
   }, [externalUsers]);
 
-  const users = externalUsers && externalUsers.length > 0 ? externalUsers : internalUsers;
+  const users = externalUsers !== undefined ? externalUsers : internalUsers;
   const setUsers = externalSetUsers || setInternalUsers;
 
   const [activeSubTab, setActiveSubTab] = useState<WorkforceSubTab>('employees');
@@ -181,6 +183,7 @@ export default function WorkforceHub({
         <EmployeeHRMSTab
           users={users}
           setUsers={setUsers}
+          isLoading={isLoading}
           initialDepartmentFilter={targetDeptFilter}
           onNavigateToSalaryStudio={onNavigateToSalaryStudio}
           currentEmail={currentEmail}

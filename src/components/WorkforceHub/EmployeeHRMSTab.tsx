@@ -50,6 +50,9 @@ import { ConfirmModal } from '@/src/components/ConfirmModal';
 import { useCompanySettings } from '@/src/lib/useCompanySettings';
 import { STANDARD_DEPARTMENTS } from './DepartmentsTab';
 import SearchableSelect from '@/src/components/SearchableSelect';
+import { useDebounce } from '@/src/hooks/useDebounce';
+import { withTimeout } from '@/src/lib/utils';
+import TableSkeleton from '@/src/components/TableSkeleton';
 
 /** Safe date formatter preventing [object Object] rendering across all viewports */
 function formatSafeTableDate(val: any, fallback: string = '—'): string {
@@ -115,6 +118,7 @@ export interface AdminEmployee {
 interface EmployeeHRMSTabProps {
   users: any[];
   setUsers?: React.Dispatch<React.SetStateAction<any[]>>;
+  isLoading?: boolean;
   initialDepartmentFilter?: string;
   onNavigateToSalaryStudio?: (employeeId?: string) => void;
   currentEmail?: string;
@@ -156,6 +160,7 @@ function safeIdString(value: unknown): string {
 export default function EmployeeHRMSTab({
   users = [],
   setUsers,
+  isLoading = false,
   initialDepartmentFilter = 'all',
   onNavigateToSalaryStudio,
   currentEmail = 'owner@solarithmdesign.com',
@@ -173,6 +178,8 @@ export default function EmployeeHRMSTab({
 
   // Filters & Search
   const [searchTerm, setSearchTerm] = useState('');
+  const debouncedSearchTerm = useDebounce(searchTerm, 200);
+  const effectiveSearchTerm = searchTerm.trim() === '' ? '' : debouncedSearchTerm;
   const [departmentFilter, setDepartmentFilter] = useState(initialDepartmentFilter);
   const [roleFilter, setRoleFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -226,6 +233,7 @@ export default function EmployeeHRMSTab({
   // Delete Confirm Modal State
   const [employeeToDelete, setEmployeeToDelete] = useState<AdminEmployee | null>(null);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   // A4 Payslip Generator Modal State
   const [isPayslipModalOpen, setIsPayslipModalOpen] = useState(false);
@@ -326,8 +334,8 @@ export default function EmployeeHRMSTab({
         if (emp.status !== statusFilter) return false;
       }
 
-      if (searchTerm.trim()) {
-        const q = searchTerm.toLowerCase().trim();
+      if (effectiveSearchTerm.trim()) {
+        const q = effectiveSearchTerm.toLowerCase().trim();
         return (
           emp.name.toLowerCase().includes(q) ||
           emp.empId.toLowerCase().includes(q) ||
@@ -342,7 +350,7 @@ export default function EmployeeHRMSTab({
 
       return true;
     });
-  }, [normalizedEmployees, searchTerm, departmentFilter, roleFilter, statusFilter]);
+  }, [normalizedEmployees, effectiveSearchTerm, departmentFilter, roleFilter, statusFilter]);
 
   // Dynamic Role Filtering based on Selected Department in Add/Edit Modal
   const activeAvailableRoles = useMemo(() => {
@@ -481,10 +489,14 @@ export default function EmployeeHRMSTab({
       };
 
       // Atomic Dual-Collection Sync
-      const result = await provisionUserAndEmployee(db, cleanPayload, {
-        existingEmployee: editingEmployee || undefined,
-        authUid: editingEmployee?.authUid || editingEmployee?.uid
-      });
+      const result = await withTimeout(
+        provisionUserAndEmployee(db, cleanPayload, {
+          existingEmployee: editingEmployee || undefined,
+          authUid: editingEmployee?.authUid || editingEmployee?.uid
+        }),
+        20000,
+        'Saving employee record timed out. Please try again.'
+      );
 
       // Update local state
       if (setUsers) {
@@ -547,16 +559,21 @@ export default function EmployeeHRMSTab({
   const handleConfirmDelete = async () => {
     if (!employeeToDelete) return;
     try {
-      await deleteUserAndEmployeeRecord(
-        db,
-        employeeToDelete.id,
-        employeeToDelete.authUid || employeeToDelete.uid,
-        employeeToDelete.email,
-        {
-          empId: employeeToDelete.empId || employeeToDelete.employeeId,
-          personalEmail: employeeToDelete.personalEmail || employeeToDelete.personalEmailAddress,
-          officialEmail: employeeToDelete.officialEmail || employeeToDelete.officialWorkEmail
-        }
+      setIsDeleting(true);
+      await withTimeout(
+        deleteUserAndEmployeeRecord(
+          db,
+          employeeToDelete.id,
+          employeeToDelete.authUid || employeeToDelete.uid,
+          employeeToDelete.email,
+          {
+            empId: employeeToDelete.empId || employeeToDelete.employeeId,
+            personalEmail: employeeToDelete.personalEmail || employeeToDelete.personalEmailAddress,
+            officialEmail: employeeToDelete.officialEmail || employeeToDelete.officialWorkEmail
+          }
+        ),
+        20000,
+        'Deleting employee record timed out.'
       );
 
       if (setUsers) {
@@ -573,9 +590,11 @@ export default function EmployeeHRMSTab({
       showToast(`Deleted employee record for ${employeeToDelete.name}.`, 'info');
       setIsDeleteModalOpen(false);
       setEmployeeToDelete(null);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error deleting employee:', err);
-      showToast('Failed to delete employee record.', 'error');
+      showToast(err?.message || 'Failed to delete employee record.', 'error');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -635,7 +654,11 @@ export default function EmployeeHRMSTab({
           status: isDisabled ? 'inactive' : rawRowStatus === 'on_leave' || rawRowStatus === 'on leave' ? 'on_leave' : 'active',
           active: !isDisabled
         };
-        const res = await provisionUserAndEmployee(db, normalizedRow);
+        const res = await withTimeout(
+          provisionUserAndEmployee(db, normalizedRow),
+          20000,
+          `Importing "${row?.name || row?.email || 'employee'}" timed out.`
+        );
         provisionedEmpDocIds.add(res.empId);
         provisionedUserUids.add(res.uid);
         provisionedRecords.push({
@@ -982,7 +1005,7 @@ export default function EmployeeHRMSTab({
 
       {/* Main Personnel Table */}
       <div className="bg-white dark:bg-[#141414] border border-gray-200 dark:border-[#242424] rounded-2xl overflow-hidden shadow-2xl">
-        <div className="overflow-x-auto w-full">
+        <div className="responsive-table-container w-full">
           <table className="w-full text-left text-xs border-collapse min-w-[950px]">
             <thead>
               <tr className="bg-gray-50 dark:bg-[#1C1C1C] border-b border-gray-200 dark:border-[#2A2A2A] text-gray-600 dark:text-gray-400 select-none">
@@ -999,7 +1022,9 @@ export default function EmployeeHRMSTab({
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100 dark:divide-[#202020]">
-              {filteredEmployees.length === 0 ? (
+              {isLoading && normalizedEmployees.length === 0 ? (
+                <TableSkeleton asTableRows rows={6} cols={10} />
+              ) : filteredEmployees.length === 0 ? (
                 <tr>
                   <td colSpan={10} className="py-12 text-center text-gray-500">
                     <Users className="w-10 h-10 mx-auto mb-2 text-gray-400 dark:text-gray-600" />
@@ -1945,6 +1970,7 @@ export default function EmployeeHRMSTab({
         }
         confirmText="Delete Personnel"
         variant="danger"
+        isLoading={isDeleting}
       />
     </div>
   );

@@ -7,6 +7,7 @@ interface AppLauncherTabProps {
   currentEmail?: string | null;
   currentRole?: string;
   currentDepartment?: string;
+  currentDesignation?: string;
   currentEmployeeId?: string;
   onNavigateToRegistry?: () => void;
   portalMode?: 'executive' | 'employee';
@@ -16,6 +17,7 @@ export default function AppLauncherTab({
   currentEmail,
   currentRole = 'owner',
   currentDepartment = '',
+  currentDesignation = '',
   currentEmployeeId = '',
   onNavigateToRegistry,
   portalMode = 'executive'
@@ -25,6 +27,7 @@ export default function AppLauncherTab({
       currentEmail={currentEmail}
       currentRole={currentRole}
       currentDepartment={currentDepartment}
+      currentDesignation={currentDesignation}
       currentEmployeeId={currentEmployeeId}
       onNavigateToRegistry={onNavigateToRegistry}
       portalMode={portalMode}

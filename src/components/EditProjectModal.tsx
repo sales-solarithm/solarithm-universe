@@ -29,7 +29,8 @@ import {
   calculateSlabCost,
   calculateSlabCommission,
   calculateCompoundPackagePrice,
-  isZeroOrPositive
+  isZeroOrPositive,
+  formatScopeDisplay as sharedFormatScopeDisplay
 } from '@/src/lib/projectUtils';
 import { collection, onSnapshot } from 'firebase/firestore';
 import { db } from '@/src/lib/firebase';
@@ -60,42 +61,9 @@ export const normalizeKey = (str: string) =>
     .replace(/[\s\-_]+/g, '')
     .trim();
 
-// Clean TitleCase formatting for scopes preserving standard acronyms (CEI, CEIG, PVsyst, etc.)
+// Clean canonical Scope formatting checking MASTER_SCOPE_TAXONOMY first
 export function formatScopeTitleCase(str: string): string {
-  const trimmed = String(str || '').trim();
-  if (!trimmed) return '';
-
-  const specialWords: Record<string, string> = {
-    cei: 'CEI',
-    ceig: 'CEIG',
-    ifp: 'IFP',
-    pvsyst: 'PVsyst',
-    sld: 'SLD',
-    bom: 'BOM',
-    pe: 'PE',
-    kw: 'kW',
-    kwp: 'kWp',
-    mw: 'MW'
-  };
-
-  const isAllUpper = trimmed === trimmed.toUpperCase() && /[A-Z]/.test(trimmed);
-
-  const tokens = trimmed.split(/([\s\-_+]+)/);
-  return tokens
-    .map((token) => {
-      if (/^[\s\-_+]+$/.test(token)) {
-        return token === '_' ? ' ' : token;
-      }
-      const lower = token.toLowerCase();
-      if (specialWords[lower]) {
-        return specialWords[lower];
-      }
-      if (isAllUpper || token === token.toLowerCase()) {
-        return token.charAt(0).toUpperCase() + token.slice(1).toLowerCase();
-      }
-      return token.charAt(0).toUpperCase() + token.slice(1);
-    })
-    .join('');
+  return sharedFormatScopeDisplay(str);
 }
 
 function getInitialProjectFormData(project: any) {

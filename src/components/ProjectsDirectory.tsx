@@ -32,11 +32,16 @@ import {
   formatTwoPartName,
   areIndianNamesMatching,
   normalizeScopeKey,
+  formatScopeDisplay,
   formatScopeTitleCase
 } from '@/src/lib/projectUtils';
+import { formatProjectSrNo } from '@/src/config/schema';
 import EditProjectModal from './EditProjectModal';
 import AddProjectModal from './AddProjectModal';
 import SearchableSelect from './SearchableSelect';
+import TableSkeleton from './TableSkeleton';
+import { useDebounce } from '@/src/hooks/useDebounce';
+import { withTimeout } from '@/src/lib/utils';
 
 export interface ProjectsDirectoryProps {
   projects: any[];
@@ -45,6 +50,7 @@ export interface ProjectsDirectoryProps {
   invoices?: any[];
   pricingRules?: any[];
   commissionRules?: any[];
+  isLoading?: boolean;
   onOpenAddProject?: () => void;
   onProjectCreated?: (newProject: any) => Promise<void> | void;
   onUpdateProject?: (updatedProject: any) => Promise<void> | void;
@@ -146,6 +152,7 @@ export default function ProjectsDirectory({
   invoices = [],
   pricingRules = [],
   commissionRules = [],
+  isLoading = false,
   onOpenAddProject: _onOpenAddProject,
   onProjectCreated,
   onUpdateProject,
@@ -156,6 +163,8 @@ export default function ProjectsDirectory({
 }: ProjectsDirectoryProps) {
   // Filters & Search
   const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearchQuery = useDebounce(searchQuery, 200);
+  const effectiveSearchQuery = searchQuery === '' ? '' : debouncedSearchQuery;
   const [clientFilter, setClientFilter] = useState('all');
   const [scopeFilter, setScopeFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -264,7 +273,7 @@ export default function ProjectsDirectory({
   }, [projects]);
 
   const scopeOptions = useMemo(() => {
-    const scopeMap = new Map<string, string>(); // normKey -> standardized title-cased label
+    const scopeMap = new Map<string, string>(); // normKey -> canonical display label
     projects.forEach(p => {
       const candidates = [
         p.scopeOfWork,
@@ -273,16 +282,11 @@ export default function ProjectsDirectory({
       ];
       candidates.forEach(raw => {
         if (!raw || typeof raw !== 'string' || !raw.trim()) return;
-        const normKey = normalizeScopeKey(raw);
+        const cleanTitle = formatScopeDisplay(raw);
+        const normKey = normalizeScopeKey(cleanTitle);
         if (!normKey) return;
-        const cleanTitle = formatScopeTitleCase(raw);
         if (!scopeMap.has(normKey)) {
           scopeMap.set(normKey, cleanTitle);
-        } else {
-          const existing = scopeMap.get(normKey)!;
-          if (existing === existing.toUpperCase() && cleanTitle !== cleanTitle.toUpperCase()) {
-            scopeMap.set(normKey, cleanTitle);
-          }
         }
       });
     });
@@ -397,7 +401,7 @@ export default function ProjectsDirectory({
 
   // Multi-Field Filter & Search Logic
   const filteredProjects = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = effectiveSearchQuery.trim().toLowerCase();
     const rows = projects.filter((p) => {
       // 1. Client Filter: check project.clientName, project.client, matchedClient
       if (clientFilter !== 'all') {
@@ -413,14 +417,14 @@ export default function ProjectsDirectory({
         if (!matchesClient) return false;
       }
 
-      // 2. Scope Filter: match project.scopeOfWork and project.scope using whitespace/hyphen-agnostic normalization
+      // 2. Scope Filter: match project.scopeOfWork and project.scope using canonical normalizedKey
       if (scopeFilter !== 'all') {
-        const targetNorm = normalizeScopeKey(scopeFilter);
+        const targetNorm = normalizeScopeKey(formatScopeDisplay(scopeFilter));
         const pScopes = [
           p.scopeOfWork,
           p.scope,
           ...(Array.isArray(p.scopeList) ? p.scopeList : [])
-        ].filter(Boolean).map(s => normalizeScopeKey(String(s)));
+        ].filter(Boolean).map(s => normalizeScopeKey(formatScopeDisplay(String(s))));
 
         const matchesScope = pScopes.some(s => s === targetNorm || s.includes(targetNorm) || targetNorm.includes(s));
         if (!matchesScope) return false;
@@ -493,7 +497,9 @@ export default function ProjectsDirectory({
           p.name,
           p.title,
           p.projectNumber,
+          p.srNumber,
           p.srNo,
+          formatProjectSrNo(p),
           p.projNo,
           p.id,
           p.clientName,
@@ -507,7 +513,8 @@ export default function ProjectsDirectory({
           p.designerEmail,
           p.designerEmail ? getEmployeeName(p.designerEmail) : null,
           p.scopeOfWork,
-          p.scope
+          p.scope,
+          formatScopeDisplay(p.scopeOfWork || p.scope)
         ].filter(Boolean).map(v => String(v).toLowerCase());
 
         const matchesQuery = searchPool.some(val => val.includes(q));
@@ -537,7 +544,7 @@ export default function ProjectsDirectory({
     designerFilter,
     selectedYear,
     selectedMonth,
-    searchQuery,
+    effectiveSearchQuery,
     getEmployeeName
   ]);
 
@@ -554,7 +561,7 @@ export default function ProjectsDirectory({
     setIsSavingProject(true);
     try {
       if (onUpdateProject) {
-        await onUpdateProject(updated);
+        await withTimeout(Promise.resolve(onUpdateProject(updated)), 20000);
       }
       setIsEditModalOpen(false);
       setEditingProject(null);
@@ -569,7 +576,7 @@ export default function ProjectsDirectory({
     setIsDeleting(true);
     try {
       if (onDeleteProject) {
-        await onDeleteProject(projectToDelete.id, projectToDelete.projectName);
+        await withTimeout(Promise.resolve(onDeleteProject(projectToDelete.id, projectToDelete.projectName)), 20000);
       }
       setProjectToDelete(null);
     } finally {
@@ -655,7 +662,7 @@ export default function ProjectsDirectory({
               }}
               options={[
                 { value: 'all', label: 'All Scopes' },
-                ...scopeOptions.map((s) => ({ value: s, label: toTitleCase(s) }))
+                ...scopeOptions.map((s) => ({ value: s, label: formatScopeTitleCase(s) }))
               ]}
               searchPlaceholder="Filter scope..."
             />
@@ -793,7 +800,7 @@ export default function ProjectsDirectory({
         </div>
 
         {/* Projects Table - Clean Header (No Duplicate Select Controls) */}
-        <div className="overflow-x-auto whitespace-nowrap">
+        <div className="responsive-table-container whitespace-nowrap">
           <table className="w-full text-left text-xs whitespace-nowrap">
             <thead>
               <tr className="text-gray-500 dark:text-gray-400 uppercase text-[11px] border-b border-gray-200 dark:border-[#333333] bg-gray-50/50 dark:bg-[#141414]/50">
@@ -813,7 +820,9 @@ export default function ProjectsDirectory({
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100 dark:divide-[#2A2A2A]">
-              {paginatedProjects.length === 0 ? (
+              {isLoading && projects.length === 0 ? (
+                <TableSkeleton asTableRows rows={6} cols={13} />
+              ) : paginatedProjects.length === 0 ? (
                 <tr>
                   <td colSpan={13} className="py-8 text-center text-gray-500">
                     No matching projects found.
@@ -844,7 +853,7 @@ export default function ProjectsDirectory({
                         {formatSafeDate(pDate, 'slash') || '—'}
                       </td>
                       <td className="py-3 px-4 text-gray-700 dark:text-gray-300">
-                        {toTitleCase(proj.scopeOfWork || '—')}
+                        {formatScopeDisplay(proj.scopeOfWork || proj.scope) || '—'}
                       </td>
                       <td className="py-3 px-4 text-gray-700 dark:text-gray-300">
                         {desName !== 'N/A' ? desName : <span className="text-gray-400">—</span>}
@@ -991,7 +1000,9 @@ export default function ProjectsDirectory({
                     {toTitleCase(detailsProject.projectName)}
                   </h3>
                   <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                    Project Reference ID: <span className="font-mono text-gray-700 dark:text-gray-300">{detailsProject.id || 'N/A'}</span>
+                    SR. NO: <span className="font-mono font-semibold text-gray-700 dark:text-gray-300">{formatProjectSrNo(detailsProject)}</span>
+                    <span className="mx-1.5">·</span>
+                    ID: <span className="font-mono text-gray-600 dark:text-gray-400">{detailsProject.id || 'N/A'}</span>
                   </p>
                 </div>
               </div>
@@ -1114,7 +1125,7 @@ export default function ProjectsDirectory({
                       key={idx}
                       className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-white dark:bg-[#202020] border border-gray-200 dark:border-[#333333] text-gray-900 dark:text-white shadow-xs"
                     >
-                      {toTitleCase(scopeItem)}
+                      {formatScopeDisplay(scopeItem)}
                     </span>
                   ))}
                 </div>

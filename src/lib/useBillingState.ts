@@ -279,10 +279,14 @@ export function useBillingState() {
       setIsLoaded(true);
       return;
     }
+    const safetyTimer = setTimeout(() => {
+      setIsLoaded(true);
+    }, 8000);
     const invoicesCollRef = collection(db, COLLECTIONS.INVOICES);
     const unsubscribe = onSnapshot(
       invoicesCollRef,
       (snapshot) => {
+        clearTimeout(safetyTimer);
         const firestoreInvoices = snapshot.docs.map((d) => {
           const raw = d.data() as InvoiceData;
           return {
@@ -307,11 +311,15 @@ export function useBillingState() {
         }
       },
       (err) => {
+        clearTimeout(safetyTimer);
         console.error('Error subscribing to invoices collection:', err);
         setIsLoaded(true);
       }
     );
-    return () => unsubscribe();
+    return () => {
+      clearTimeout(safetyTimer);
+      unsubscribe();
+    };
   }, [trySeedBillingSettingsOnce]);
 
   // Auto-refresh untouched new drafts when another owner advances nextGstInvNo / nextNonGstInvNo
@@ -524,6 +532,10 @@ export function useBillingState() {
               tx.get(invoiceDocRef)
             ]);
 
+            if (existingInvDoc.exists()) {
+              throw new Error('Invoice document ID collision detected. Please start a fresh draft or retry saving.');
+            }
+
             const remoteSettings = settingsSnap.exists() ? (settingsSnap.data() as Partial<InvoiceSettings>) : {};
             const liveCounter = isGst
               ? String(remoteSettings.nextGstInvNo || remoteSettings.nextInvNo || localCounterAtStart).trim()
@@ -715,33 +727,7 @@ export function useBillingState() {
   );
 
   const updateInvoiceStatus = useCallback(
-    (id: string, newStatus: string, amountReceived?: number, knownProjects: any[] = []) => {
-      setInvoicesState((prev) => {
-        const updatedInvoices = prev.map((inv) => {
-          if (inv.id === id) {
-            const updated: InvoiceData = {
-              ...inv,
-              status: newStatus,
-              updatedAt: new Date().toISOString()
-            };
-            if (amountReceived !== undefined && !isNaN(amountReceived)) {
-              updated.amountReceived = amountReceived;
-            }
-            return updated;
-          }
-          return inv;
-        });
-        updatedInvoices.sort(compareInvoicesDateDesc);
-
-        try {
-          localStorage.setItem(STORAGE_KEYS.invoices, JSON.stringify(updatedInvoices));
-        } catch (e) {
-          console.error('Error mirroring invoice status locally:', e);
-        }
-
-        return updatedInvoices;
-      });
-
+    async (id: string, newStatus: string, amountReceived?: number, knownProjects: any[] = []) => {
       const nowIsoStr = new Date().toISOString();
       const firestoreUpdate: Record<string, any> = { status: newStatus, updatedAt: nowIsoStr };
       if (amountReceived !== undefined && !isNaN(amountReceived)) {
@@ -755,14 +741,39 @@ export function useBillingState() {
       }
 
       if (db) {
-        updateDoc(doc(db, COLLECTIONS.INVOICES, id), firestoreUpdate).catch((e) =>
-          console.error('Error updating invoice status in Firestore:', e)
-        );
+        await updateDoc(doc(db, COLLECTIONS.INVOICES, id), sanitizeFirestorePayload(firestoreUpdate));
       }
+
+      setInvoicesState((prev) => {
+        const updatedInvoices = prev.map((inv) => {
+          if (inv.id === id) {
+            const updated: InvoiceData = {
+              ...inv,
+              status: newStatus,
+              updatedAt: nowIsoStr
+            };
+            if (amountReceived !== undefined && !isNaN(amountReceived)) {
+              updated.amountReceived = amountReceived;
+            }
+            return updated;
+          }
+          return inv;
+        });
+        updatedInvoices.sort(compareInvoicesDateDesc);
+        invoicesRef.current = updatedInvoices;
+
+        try {
+          localStorage.setItem(STORAGE_KEYS.invoices, JSON.stringify(updatedInvoices));
+        } catch (e) {
+          console.error('Error mirroring invoice status locally:', e);
+        }
+
+        return updatedInvoices;
+      });
 
       const matchingInv = invoicesRef.current.find((x) => x.id === id);
       if (matchingInv && knownProjects.length > 0) {
-        syncInvoiceProjectsToFirestore({ ...matchingInv, status: newStatus }, newStatus, knownProjects).catch((e) =>
+        await syncInvoiceProjectsToFirestore({ ...matchingInv, status: newStatus }, newStatus, knownProjects).catch((e) =>
           console.warn('Error syncing projects in updateInvoiceStatus:', e)
         );
       }

@@ -1,3 +1,5 @@
+import { parseSafeDate, resolveProjectDate } from '../lib/projectUtils';
+
 export const COLLECTIONS = {
   USERS: 'users',
   EMPLOYEES: 'employees',
@@ -73,9 +75,11 @@ export const CLIENT_FIELDS = { COMPANY_NAME: 'companyName', CONTACT_PERSON: 'con
 export const PROJECT_FIELDS = {
   PROJECT_NUMBER: 'projectNumber',
   SR_NUMBER: 'srNumber',
+  SR_NO: 'srNo',
   PROJECT_NAME: 'projectName',
   CLIENT_ID: 'clientId',
   CLIENT_NAME: 'clientName',
+  PROJECT_SECTOR: 'projectSector',
   SCOPE_OF_WORK: 'scopeOfWork',
   SUB_SERVICE: 'subService',
   PLANT_CAPACITY: 'plantCapacity',
@@ -675,5 +679,332 @@ export function resetWriteThrottle(docId?: string): void {
     writeThrottleRegistry.clear();
   }
 }
+
+// ============================================================================
+// 7. DESIGN STUDIO CANONICAL STATUS, DELIVERABLE & CODE HELPERS
+// ============================================================================
+
+export const CANONICAL_PROJECT_STATUS = {
+  ASSIGNED: 'assigned',
+  IN_PROGRESS: 'in_progress',
+  SUBMITTED: 'submitted',
+  UNDER_REVIEW: 'under_review',
+  REVISION_REQUESTED: 'revision_requested',
+  APPROVED: 'approved',
+  COMPLETED: 'completed'
+} as const;
+
+export type CanonicalProjectStatus =
+  (typeof CANONICAL_PROJECT_STATUS)[keyof typeof CANONICAL_PROJECT_STATUS];
+
+export const CANONICAL_STATUS_LIST: CanonicalProjectStatus[] = [
+  CANONICAL_PROJECT_STATUS.ASSIGNED,
+  CANONICAL_PROJECT_STATUS.IN_PROGRESS,
+  CANONICAL_PROJECT_STATUS.SUBMITTED,
+  CANONICAL_PROJECT_STATUS.UNDER_REVIEW,
+  CANONICAL_PROJECT_STATUS.REVISION_REQUESTED,
+  CANONICAL_PROJECT_STATUS.APPROVED,
+  CANONICAL_PROJECT_STATUS.COMPLETED
+];
+
+export const CANONICAL_STATUS_LABELS: Record<CanonicalProjectStatus, string> = {
+  assigned: 'Assigned',
+  in_progress: 'In Progress',
+  submitted: 'Submitted',
+  under_review: 'Under Review',
+  revision_requested: 'Revision Requested',
+  approved: 'Approved',
+  completed: 'Completed'
+};
+
+export function normalizeProjectStatus(status: unknown): CanonicalProjectStatus {
+  const raw = String(status || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+
+  if (
+    !raw ||
+    raw === 'assigned' ||
+    raw === 'not_started' ||
+    raw === 'pending' ||
+    raw === 'new' ||
+    raw === 'queued' ||
+    raw === 'cancelled' ||
+    raw === 'rejected'
+  ) {
+    return CANONICAL_PROJECT_STATUS.ASSIGNED;
+  }
+  if (
+    raw === 'in_progress' ||
+    raw === 'active' ||
+    raw === 'started' ||
+    raw === 'ongoing' ||
+    raw === 'working' ||
+    raw === 'required_data_pending' ||
+    raw === 'delayed'
+  ) {
+    return CANONICAL_PROJECT_STATUS.IN_PROGRESS;
+  }
+  if (raw === 'submitted' || raw === 'sent_for_review') {
+    return CANONICAL_PROJECT_STATUS.SUBMITTED;
+  }
+  if (
+    raw === 'under_review' ||
+    raw === 'in_verification' ||
+    raw === 'verification_pending' ||
+    raw === 'pending_design_approval' ||
+    raw === 'review' ||
+    raw === 'in_review'
+  ) {
+    return CANONICAL_PROJECT_STATUS.UNDER_REVIEW;
+  }
+  if (
+    raw === 'revision_requested' ||
+    raw === 'in_revision' ||
+    raw === 'revision' ||
+    raw === 'rework' ||
+    raw === 'revised'
+  ) {
+    return CANONICAL_PROJECT_STATUS.REVISION_REQUESTED;
+  }
+  if (raw === 'approved' || raw === 'design_approved') {
+    return CANONICAL_PROJECT_STATUS.APPROVED;
+  }
+  if (
+    raw === 'completed' ||
+    raw === 'complete' ||
+    raw === 'finished' ||
+    raw === 'done' ||
+    raw === 'delivered'
+  ) {
+    return CANONICAL_PROJECT_STATUS.COMPLETED;
+  }
+  return CANONICAL_PROJECT_STATUS.ASSIGNED;
+}
+
+export function formatNumericMetric(value: unknown, fallback: string = '—'): string {
+  if (value === null || value === undefined || value === '') return fallback;
+  const cleaned = typeof value === 'string' ? value.replace(/,/g, '').trim() : value;
+  const num = Number(cleaned);
+  if (!Number.isFinite(num)) return fallback;
+  return Number.isInteger(num)
+    ? num.toLocaleString('en-IN')
+    : num.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+}
+
+export function formatCapacity(capacity: unknown, unit?: unknown): string {
+  if (capacity === null || capacity === undefined || capacity === '') return '—';
+  const rawStr = String(capacity).trim();
+  if (!rawStr) return '—';
+
+  const parsedNum = Number(rawStr.replace(/[^\d.-]/g, ''));
+  if (!Number.isFinite(parsedNum)) return rawStr;
+
+  const unitRaw = String(unit || '').trim().toUpperCase();
+  const formattedUnit = unitRaw === 'MW' || unitRaw === 'MWP'
+    ? 'MW'
+    : unitRaw === 'W' || unitRaw === 'WP'
+      ? 'W'
+      : 'kW';
+
+  return `${formatNumericMetric(parsedNum)} ${formattedUnit}`;
+}
+
+export const VALID_DELIVERABLE_EXTENSIONS = [
+  '.dwg',
+  '.dxf',
+  '.pdf',
+  '.pvc',
+  '.pvsyst',
+  '.zip',
+  '.rar',
+  '.xlsx',
+  '.xls',
+  '.csv',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.doc',
+  '.docx',
+  '.kml',
+  '.kmz'
+] as const;
+
+export function validateDeliverableFile(fileOrName: File | string): {
+  valid: boolean;
+  extension: string;
+  error?: string;
+} {
+  const fileName = typeof fileOrName === 'string' ? fileOrName : fileOrName?.name || '';
+  const dotIdx = fileName.lastIndexOf('.');
+  const extension = dotIdx >= 0 ? fileName.slice(dotIdx).toLowerCase().trim() : '';
+
+  if (!extension || !(VALID_DELIVERABLE_EXTENSIONS as readonly string[]).includes(extension)) {
+    return {
+      valid: false,
+      extension,
+      error: `Unsupported file format${extension ? ` (${extension})` : ''}. Allowed: ${VALID_DELIVERABLE_EXTENSIONS.join(', ')}`
+    };
+  }
+
+  if (typeof fileOrName !== 'string' && fileOrName && fileOrName.size > 50 * 1024 * 1024) {
+    return {
+      valid: false,
+      extension,
+      error: 'Deliverable file exceeds the 50 MB limit.'
+    };
+  }
+
+  return { valid: true, extension };
+}
+
+const DESIGNER_RESTRICTED_FIELDS = new Set<string>([
+  'plantcapacity',
+  'systemcapacity',
+  'capacity',
+  'capacityunit',
+  'scopeofwork',
+  'scope',
+  'subservice',
+  'pricingcategory',
+  'tier',
+  'calculatedcost',
+  'finalcost',
+  'cost',
+  'amount',
+  'totalcost',
+  'price',
+  'designercommission',
+  'designerfee',
+  'salescommission',
+  'commission',
+  'totalcommission',
+  'clientid',
+  'clientname',
+  'designeremail',
+  'salespersonemail',
+  'paymentstatus',
+  'invoicestatus'
+]);
+
+export function isDesignerRestrictedField(fieldName: string): boolean {
+  const normalized = String(fieldName || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, '');
+  return DESIGNER_RESTRICTED_FIELDS.has(normalized);
+}
+
+export function deriveClientCodePrefix(clientName: string | null | undefined): string {
+  const clean = String(clientName || '')
+    .replace(/\b(pvt|ltd|limited|llp|inc|corp|co|private|company|solar|energy|power|solutions)\b/gi, ' ')
+    .replace(/[^a-zA-Z\s]/g, ' ')
+    .trim();
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length >= 3) {
+    return `${words[0][0]}${words[1][0]}${words[2][0]}`.toUpperCase();
+  }
+  if (words.length === 2) {
+    return `${words[0][0]}${words[1].slice(0, 2)}`.toUpperCase();
+  }
+  if (words.length === 1 && words[0].length >= 2) {
+    return words[0].slice(0, 3).toUpperCase();
+  }
+  const fallbackWords = String(clientName || 'SOL')
+    .replace(/[^a-zA-Z\s]/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const joined = fallbackWords.map((w) => w[0]).join('').slice(0, 3).toUpperCase();
+  return joined || 'SOL';
+}
+
+export function generateProjectCode(
+  clientName: string,
+  sequenceNumber: number = 1,
+  dateInput?: string | Date | null
+): string {
+  const prefix = deriveClientCodePrefix(clientName);
+  const d =
+    dateInput instanceof Date
+      ? dateInput
+      : dateInput
+        ? parseSafeDate(dateInput) || new Date(dateInput)
+        : new Date();
+  const safeDate = isNaN(d.getTime()) ? new Date() : d;
+  const year = safeDate.getFullYear();
+  const month = String(safeDate.getMonth() + 1).padStart(2, '0');
+  const seq = String(Math.max(1, Math.floor(sequenceNumber))).padStart(3, '0');
+  return `${prefix}-${year}-${month}-${seq}`;
+}
+
+export function resolveProjectDateDetails(project: any): {
+  timestamp: number;
+  dateObj: Date;
+  formatted: string;
+} {
+  const dateObj = resolveProjectDate(project);
+  const timestamp = dateObj.getTime();
+  const formatted = dateObj.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric'
+  });
+  return { timestamp, dateObj, formatted };
+}
+
+/**
+ * Unified SR. NO formatter:
+ * 1. Checks project.projectNumber and project.srNumber first; if either contains '-' (e.g. GS-2026-12-338), returns it verbatim.
+ * 2. Also honors formatted srNo containing '-' if projectNumber/srNumber are absent.
+ * 3. If missing or purely numeric (e.g. '338', '327', 11), dynamically generates PREFIX-YYYY-MM-XXX
+ *    using clientName + projectDate + numeric sequence so a bare number is never shown.
+ */
+export function formatProjectSrNo(project: any, fallbackSequence: number = 1): string {
+  if (!project || typeof project !== 'object') {
+    return generateProjectCode('SOL', fallbackSequence, new Date());
+  }
+
+  const cleanStr = (val: unknown): string => {
+    if (val === null || val === undefined) return '';
+    return String(val).trim();
+  };
+
+  const pNum = cleanStr(project.projectNumber);
+  if (pNum.includes('-')) return pNum.toUpperCase();
+
+  const srNum = cleanStr(project.srNumber);
+  if (srNum.includes('-')) return srNum.toUpperCase();
+
+  const srNo = cleanStr(project.srNo);
+  if (srNo.includes('-')) return srNo.toUpperCase();
+
+  const numericCandidate = [srNo, srNum, pNum].find((v) => v && /^\d+$/.test(v));
+  let sequence = fallbackSequence;
+  if (numericCandidate) {
+    const parsed = Number(numericCandidate);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      sequence = parsed;
+    }
+  } else {
+    const digitsMatch = [srNo, srNum, pNum]
+      .map((v) => v.replace(/[^\d]/g, ''))
+      .find((d) => d.length > 0);
+    if (digitsMatch) {
+      const parsed = Number(digitsMatch);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        sequence = parsed;
+      }
+    }
+  }
+
+  const clientName =
+    cleanStr(project.clientName || project.client || project.matchedClient?.companyName) || 'SOL';
+  const dateObj = resolveProjectDateDetails(project).dateObj || new Date();
+
+  return generateProjectCode(clientName, sequence, dateObj);
+}
+
 
 

@@ -33,6 +33,7 @@ import { doc, getDoc, updateDoc, setDoc, collection, getDocs, onSnapshot, server
 import { db, auth } from '@/src/lib/firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import { COLLECTIONS } from '@/src/config/schema';
+import { canMutateDocument } from '@/src/lib/mutationGuard';
 import { 
   parseSafeDate, 
   resolveProjectDate, 
@@ -1267,15 +1268,20 @@ export default function SalaryStudio({
   }, [genMonth, genFY, incentiveEvalMonth]);
 
   // Active Project Incentives with Anti-Duplication Guard & Scope Decoupling
-  const allActiveIncentives = useMemo<IncentiveRecord[]>(() => {
-    if (!currentEmployee) return [];
-
-    // Anti-Duplication Guard: Collect project IDs finalized in saved salary slips in history
-    // (Excluding any slip currently being edited for this exact employee, month, and FY)
+  const finalizedPayoutIndex = useMemo(() => {
     const finalizedProjectIds = new Set<string>();
-    if (Array.isArray(history) && history.length > 0) {
+    const slipNoByProjectKey = new Map<string, string>();
+    const currentSlipNo = currentEmployee
+      ? history.find(
+          (h) =>
+            h.empEmpId === currentEmployee.empId &&
+            h.month.toLowerCase() === genMonth.toLowerCase() &&
+            h.fy === genFY
+        )?.slipNo || ''
+      : '';
+
+    if (Array.isArray(history) && history.length > 0 && currentEmployee) {
       history.forEach((slip) => {
-        // Only exclude if it's from a different finalized slip
         const isCurrentSlipBeingRegenerated =
           slip.empEmpId === currentEmployee.empId &&
           slip.month.toLowerCase() === genMonth.toLowerCase() &&
@@ -1283,17 +1289,46 @@ export default function SalaryStudio({
 
         if (!isCurrentSlipBeingRegenerated && Array.isArray(slip.incentivesList)) {
           slip.incentivesList.forEach((inc: any) => {
-            const pId = String(inc.projectId || inc.id || '').trim();
-            if (pId) finalizedProjectIds.add(pId);
+            const keys = [
+              String(inc.projectId || '').trim(),
+              String(inc.id || '').trim()
+            ].filter(Boolean);
+
+            keys.forEach((k) => {
+              finalizedProjectIds.add(k);
+              slipNoByProjectKey.set(k, slip.slipNo);
+              if (k.startsWith('PROJ_INC_')) {
+                const stripped = k.slice('PROJ_INC_'.length).trim();
+                if (stripped) {
+                  finalizedProjectIds.add(stripped);
+                  slipNoByProjectKey.set(stripped, slip.slipNo);
+                }
+              } else if (k.startsWith('PKG_INC_')) {
+                const stripped = k.slice('PKG_INC_'.length).trim();
+                if (stripped) {
+                  finalizedProjectIds.add(stripped);
+                  slipNoByProjectKey.set(stripped, slip.slipNo);
+                }
+              }
+            });
           });
         }
       });
     }
 
+    return { finalizedProjectIds, slipNoByProjectKey, currentSlipNo };
+  }, [history, currentEmployee, genMonth, genFY]);
+
+  const allActiveIncentives = useMemo<IncentiveRecord[]>(() => {
+    if (!currentEmployee) return [];
+
+    const { finalizedProjectIds, currentSlipNo } = finalizedPayoutIndex;
+    const isExplicitlyOverridden = (incKey: string) =>
+      Object.prototype.hasOwnProperty.call(incentiveOverrides, incKey);
+
     const matchedIncentives: IncentiveRecord[] = [];
     const empEmail = (currentEmployee.email || "").toLowerCase().trim();
     const empName = (currentEmployee.name || "").toLowerCase().trim();
-    const empId = (currentEmployee.empId || "").toLowerCase().trim();
 
     // =========================================================================
     // 1. Fixed Package Sales Incentive (FLAT ₹500 upon 100% PAID Invoices)
@@ -1309,6 +1344,18 @@ export default function SalaryStudio({
           Boolean(inv.salesIncentiveAmount);
 
         if (!isPackageInvoice) return;
+
+        const pkgIncId = `PKG_INC_${inv.id || inv.invNo || ''}`.trim();
+        const invIdStr = String(inv.id || '').trim();
+        const invPaidSlip = String(inv.incentivePaidInSlip || '').trim();
+        const isAlreadyPaidElsewhere =
+          (invPaidSlip && invPaidSlip !== currentSlipNo) ||
+          (invIdStr && finalizedProjectIds.has(invIdStr)) ||
+          (pkgIncId && finalizedProjectIds.has(pkgIncId));
+
+        if (isAlreadyPaidElsewhere && !isExplicitlyOverridden(pkgIncId)) {
+          return;
+        }
 
         // Sales Attribution: Match acquiring sales rep email, name, or employee ID
         const invSalesEmail = String(inv.salesPersonEmail || inv.salesEmail || inv.assignedSales || "").toLowerCase().trim();
@@ -1339,7 +1386,7 @@ export default function SalaryStudio({
         const clientTitle = inv.client?.name || inv.clientName || "Corporate Client";
 
         matchedIncentives.push({
-          id: `PKG_INC_${inv.id || Math.random().toString(36).substring(2, 8)}`,
+          id: pkgIncId || `PKG_INC_${Math.random().toString(36).substring(2, 8)}`,
           date: dateDisplay,
           empId: currentEmployee.empId,
           empName: currentEmployee.name,
@@ -1348,6 +1395,7 @@ export default function SalaryStudio({
           kw: 0,
           amount: 500, // Flat ₹500
           role: "Package Sales Incentive",
+          projectId: invIdStr || undefined,
           status: "PAID",
           scopeOfWork: pkgTitle,
           sector: "Subscription"
@@ -1361,8 +1409,41 @@ export default function SalaryStudio({
     // =========================================================================
     if (Array.isArray(externalProjects) && externalProjects.length > 0) {
       externalProjects.forEach((p) => {
-        // Anti-Duplication Guard: If already finalized in a saved salary slip, skip
-        if (p.id && finalizedProjectIds.has(String(p.id).trim())) {
+        const candidateKeys = [
+          String(p.id || '').trim(),
+          String(p.projectNumber || '').trim(),
+          String(p.srNumber || '').trim()
+        ].filter(Boolean);
+        const derivedIncId = `PROJ_INC_${p.id || p.projectNumber || p.srNumber || p.projectName || 'deliverable'}`;
+
+        // Anti-Duplication Guard: Check finalizedProjectIds, incentivePaidInSlip, and upgradeHistory
+        const isInFinalizedSlips =
+          candidateKeys.some((k) => finalizedProjectIds.has(k)) ||
+          finalizedProjectIds.has(derivedIncId);
+
+        const projectPaidSlip = String(p.incentivePaidInSlip || '').trim();
+        const isPaidOnProjectField = Boolean(projectPaidSlip && projectPaidSlip !== currentSlipNo);
+
+        const hasUnpaidUpgradeDelta =
+          Array.isArray(p.upgradeHistory) &&
+          p.upgradeHistory.some(
+            (u: any) => u && (!u.incentivePaidInSlip || String(u.incentivePaidInSlip).trim() === currentSlipNo)
+          );
+
+        const allUpgradesAlreadySettled =
+          Array.isArray(p.upgradeHistory) &&
+          p.upgradeHistory.length > 0 &&
+          p.upgradeHistory.every(
+            (u: any) =>
+              Boolean(u?.incentivePaidInSlip) &&
+              String(u.incentivePaidInSlip).trim() !== currentSlipNo
+          );
+
+        const isAlreadySettled =
+          (isInFinalizedSlips || isPaidOnProjectField || allUpgradesAlreadySettled) &&
+          !hasUnpaidUpgradeDelta;
+
+        if (isAlreadySettled && !isExplicitlyOverridden(derivedIncId)) {
           return;
         }
 
@@ -1395,7 +1476,7 @@ export default function SalaryStudio({
       const incMonth = d.toLocaleString("default", { month: "long" });
       return incMonth.toLowerCase() === genMonth.toLowerCase();
     });
-  }, [externalInvoices, externalProjects, currentEmployee, genMonth, genFY, incentiveCyclePeriod, incentives, externalCommissionRules, history]);
+  }, [externalInvoices, externalProjects, currentEmployee, genMonth, incentiveCyclePeriod, incentives, externalCommissionRules, finalizedPayoutIndex, incentiveOverrides]);
 
     // Dynamic Scopes derived from active project deliverables + taxonomy (Mandate 2 & Task 2)
   const availableScopesList = useMemo(() => {
@@ -1635,41 +1716,68 @@ export default function SalaryStudio({
   // ATOMIC WRITEBACK CHECK (Mandate 1: Audit SEC-01 / Runtime Crash Prevention)
   // ============================================================================
   const commitPayoutHistoryForSlip = async (record: SalarySlipRecord) => {
-    const splitScopeCredits = (record.incentivesList || []).filter(
-      (inc) => inc.scopeKeys && inc.scopeKeys.length > 0 && inc.projectId && Number(inc.amount) > 0
+    const projectIncentives = (record.incentivesList || []).filter(
+      (inc) => inc.projectId && Number(inc.amount) > 0
     );
-    if (splitScopeCredits.length === 0) return;
+    if (projectIncentives.length === 0 || !db) return;
 
     const byProject = new Map<string, IncentiveRecord[]>();
-    splitScopeCredits.forEach((inc) => {
-      const list = byProject.get(inc.projectId as string) || [];
+    projectIncentives.forEach((inc) => {
+      const pid = String(inc.projectId).trim();
+      const list = byProject.get(pid) || [];
       list.push(inc);
-      byProject.set(inc.projectId as string, list);
+      byProject.set(pid, list);
     });
 
     const nowIso = new Date().toISOString();
 
     await Promise.all(
       Array.from(byProject.entries()).map(async ([projectId, credits]) => {
-        const updates: Record<string, any> = {};
+        const updates: Record<string, any> = {
+          incentivePaidInSlip: record.slipNo,
+          updatedAt: nowIso
+        };
+
         credits.forEach((inc) => {
-          const paidAmount = inc.comboFullAmount !== undefined ? inc.comboFullAmount : inc.amount;
-          (inc.scopeKeys || []).forEach((scopeKey) => {
-            updates[`payoutHistory.${scopeKey}`] = {
-              paidAt: nowIso,
-              amount: paidAmount,
-              designerEmail: inc.designerEmail || null,
-              slipNo: record.slipNo
-            };
-          });
+          if (inc.scopeKeys && inc.scopeKeys.length > 0) {
+            const paidAmount = inc.comboFullAmount !== undefined ? inc.comboFullAmount : inc.amount;
+            inc.scopeKeys.forEach((scopeKey) => {
+              updates[`payoutHistory.${scopeKey}`] = {
+                paidAt: nowIso,
+                amount: paidAmount,
+                designerEmail: inc.designerEmail || null,
+                slipNo: record.slipNo
+              };
+            });
+          }
         });
-        if (Object.keys(updates).length === 0) return;
 
         try {
+          if (credits.some((inc) => inc.id.startsWith('PKG_INC_'))) {
+            if (!canMutateDocument(`invoices/${projectId}`, 15000)) return;
+            const invRef = doc(db, COLLECTIONS.INVOICES, projectId);
+            const invSnap = await getDoc(invRef);
+            if (invSnap.exists()) {
+              await updateDoc(invRef, sanitizeFirestorePayload({
+                incentivePaidInSlip: record.slipNo,
+                updatedAt: nowIso
+              }));
+            }
+            return;
+          }
+
+          if (!canMutateDocument(`projects/${projectId}`, 15000)) return;
+
           const projRef = doc(db, COLLECTIONS.PROJECTS, projectId);
           // Mandatory pre-check: verify document exists before executing updateDoc
           const snap = await getDoc(projRef);
           if (snap.exists()) {
+            const existingData = snap.data();
+            if (Array.isArray(existingData?.upgradeHistory) && existingData.upgradeHistory.length > 0) {
+              updates.upgradeHistory = existingData.upgradeHistory.map((u: any) =>
+                u && !u.incentivePaidInSlip ? { ...u, incentivePaidInSlip: record.slipNo } : u
+              );
+            }
             const sanitizedUpdates = sanitizeFirestorePayload(updates);
             await updateDoc(projRef, sanitizedUpdates);
           } else {
@@ -1701,6 +1809,36 @@ export default function SalaryStudio({
       showToast('Please specify a Payment / Settlement Date before saving.', 'error');
       return;
     }
+
+    // Strict Duplicate-Payout Prevention Check before generating/saving slip
+    const duplicatePayoutItem = activeIncentives.find((inc) => {
+      if (Object.prototype.hasOwnProperty.call(incentiveOverrides, inc.id)) return false;
+      const pKey = String(inc.projectId || inc.id || '').trim();
+      if (!pKey) return false;
+      if (finalizedPayoutIndex.finalizedProjectIds.has(pKey) || finalizedPayoutIndex.finalizedProjectIds.has(inc.id)) {
+        return true;
+      }
+      const matchedProj = (externalProjects || []).find((p) => p.id === inc.projectId);
+      if (
+        matchedProj?.incentivePaidInSlip &&
+        String(matchedProj.incentivePaidInSlip).trim() !== finalizedPayoutIndex.currentSlipNo
+      ) {
+        return true;
+      }
+      return false;
+    });
+
+    if (duplicatePayoutItem) {
+      const priorSlip =
+        finalizedPayoutIndex.slipNoByProjectKey.get(String(duplicatePayoutItem.projectId || duplicatePayoutItem.id)) ||
+        'an earlier finalized slip';
+      showToast(
+        `Duplicate payout blocked: "${duplicatePayoutItem.project}" was already settled in ${priorSlip}. Exclude it or explicitly override its amount to proceed.`,
+        'error'
+      );
+      return;
+    }
+
     const existingIndex = history.findIndex(
       h => h.empEmpId === currentEmployee.empId && h.month === genMonth && h.fy === genFY
     );

@@ -1,0 +1,321 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ------------------------------------------------------------------------
+    // Global Identity & Validation Helpers
+    // ------------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 256;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDocExists() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userDocData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isNotDeactivated(data) {
+      return (!('status' in data) || !(data.status is string) || !(data.status.lower() in ['inactive', 'disabled'])) &&
+             (!('active' in data) || data.active != false);
+    }
+
+    function isKnownOwnerEmail() {
+      return isSignedIn() &&
+             ('email' in request.auth.token) &&
+             request.auth.token.email is string &&
+             request.auth.token.email.lower() in [
+               'jayshah.03@solarithmdesign.com',
+               'jayjalpa2002@gmail.com',
+               'deepdavara.23@solarithmdesign.com',
+               'deepdavara23@gmail.com',
+               'connect@solarithmdesign.com',
+               'enquiries@solarithmdesign.com'
+             ];
+    }
+
+    function isOwner() {
+      return isSignedIn() && (
+        (
+          userDocExists() &&
+          isNotDeactivated(userDocData()) &&
+          (
+            ('role' in userDocData() && userDocData().role is string && userDocData().role.lower() == 'owner') ||
+            ('assignedRole' in userDocData() && userDocData().assignedRole is string && userDocData().assignedRole.lower() == 'owner') ||
+            ('systemRole' in userDocData() && userDocData().systemRole is string && userDocData().systemRole.lower() == 'owner')
+          )
+        ) ||
+        (
+          isKnownOwnerEmail() &&
+          (!userDocExists() || isNotDeactivated(userDocData()))
+        )
+      );
+    }
+
+    function isActiveEmployee() {
+      return isSignedIn() &&
+             ('email' in request.auth.token) &&
+             request.auth.token.email is string &&
+             request.auth.token.email.lower().matches('.*@solarithmdesign\\.com$') &&
+             (!userDocExists() || isNotDeactivated(userDocData()));
+    }
+
+    // ------------------------------------------------------------------------
+    // Owner-Only Financial, Payroll, Audit & System Collections
+    // ------------------------------------------------------------------------
+    match /salarySlips/{id} {
+      allow list: if isOwner();
+      allow get, create, update, delete: if isValidId(id) && isOwner();
+    }
+
+    match /salaryHistory/{id} {
+      allow list: if isOwner();
+      allow get, create, update, delete: if isValidId(id) && isOwner();
+    }
+
+    match /incomes/{id} {
+      allow list: if isOwner();
+      allow get, create, update, delete: if isValidId(id) && isOwner();
+    }
+
+    match /expenses/{id} {
+      allow list: if isOwner();
+      allow get, create, update, delete: if isValidId(id) && isOwner();
+    }
+
+    match /auditLogs/{id} {
+      allow list: if isOwner();
+      allow get, create, update, delete: if isValidId(id) && isOwner();
+    }
+
+    match /metadata/{id} {
+      allow list: if isOwner();
+      allow get, create, update, delete: if isValidId(id) && isOwner();
+    }
+
+    match /counters/{id} {
+      allow list: if isOwner();
+      allow get, create, update, delete: if isValidId(id) && isOwner();
+    }
+
+    match /salarySlipCounters/{id} {
+      allow list: if isOwner();
+      allow get, create, update, delete: if isValidId(id) && isOwner();
+    }
+
+    // ------------------------------------------------------------------------
+    // Shared Read / Owner-Only Write Collections
+    // ------------------------------------------------------------------------
+    match /config/{id} {
+      allow list: if isOwner() || isActiveEmployee();
+      allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
+      allow create, update, delete: if isValidId(id) && isOwner();
+    }
+
+    match /invoices/{id} {
+      allow list: if isOwner() || isActiveEmployee();
+      allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
+      allow create, update, delete: if isValidId(id) && isOwner();
+    }
+
+    match /pricingRules/{id} {
+      allow list: if isOwner() || isActiveEmployee();
+      allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
+      allow create, update, delete: if isValidId(id) && isOwner();
+    }
+
+    match /commissionRules/{id} {
+      allow list: if isOwner() || isActiveEmployee();
+      allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
+      allow create, update, delete: if isValidId(id) && isOwner();
+    }
+
+    match /packagePlans/{id} {
+      allow list: if isOwner() || isActiveEmployee();
+      allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
+      allow create, update, delete: if isValidId(id) && isOwner();
+    }
+
+    match /pricingCategories/{id} {
+      allow list: if isOwner() || isActiveEmployee();
+      allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
+      allow create, update, delete: if isValidId(id) && isOwner();
+    }
+
+    match /scopes/{id} {
+      allow list: if isOwner() || isActiveEmployee();
+      allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
+      allow create, update, delete: if isValidId(id) && isOwner();
+    }
+
+    match /proposals/{id} {
+      allow list: if isOwner() || isActiveEmployee();
+      allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
+      allow create, update, delete: if isValidId(id) && isOwner();
+    }
+
+    match /departments/{id} {
+      allow list: if isOwner() || isActiveEmployee();
+      allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
+      allow create, update, delete: if isValidId(id) && isOwner();
+    }
+
+    match /registeredApps/{id} {
+      allow list: if isOwner() || isActiveEmployee();
+      allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
+      allow create, update, delete: if isValidId(id) && isOwner();
+    }
+
+    match /employees/{id} {
+      allow list: if isOwner() || isActiveEmployee();
+      allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
+      allow create, update, delete: if isValidId(id) && isOwner();
+    }
+
+    // ------------------------------------------------------------------------
+    // User Identity Profiles (/users/{uid}) - Strict Anti-Escalation
+    // ------------------------------------------------------------------------
+    match /users/{uid} {
+      allow list: if isOwner();
+      allow get: if isValidId(uid) && (isOwner() || (isActiveEmployee() && request.auth.uid == uid));
+      allow create: if isValidId(uid) && (
+        isOwner() ||
+        (
+          isActiveEmployee() &&
+          request.auth.uid == uid &&
+          !('basic' in request.resource.data) &&
+          !('basicPay' in request.resource.data) &&
+          (!('status' in request.resource.data) || (request.resource.data.status is string && request.resource.data.status.lower() == 'active')) &&
+          (!('role' in request.resource.data) || (request.resource.data.role is string && !(request.resource.data.role.lower() in ['owner', 'admin', 'super_admin', 'superadmin', 'executive', 'partner']))) &&
+          (!('assignedRole' in request.resource.data) || (request.resource.data.assignedRole is string && !(request.resource.data.assignedRole.lower() in ['owner', 'admin', 'super_admin', 'superadmin', 'executive', 'partner']))) &&
+          (!('systemRole' in request.resource.data) || (request.resource.data.systemRole is string && !(request.resource.data.systemRole.lower() in ['owner', 'admin', 'super_admin', 'superadmin', 'executive', 'partner'])))
+        )
+      );
+      allow update: if isValidId(uid) && (
+        isOwner() ||
+        (
+          isActiveEmployee() &&
+          request.auth.uid == uid &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'role',
+            'assignedRole',
+            'systemRole',
+            'basic',
+            'basicPay',
+            'status',
+            'active'
+          ])
+        )
+      );
+      allow delete: if isValidId(uid) && isOwner();
+    }
+
+    // ------------------------------------------------------------------------
+    // Governance Workflows (/changeRequests, /approvals)
+    // ------------------------------------------------------------------------
+    match /changeRequests/{id} {
+      allow list: if isOwner() || isActiveEmployee();
+      allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
+      allow create: if isValidId(id) && (
+        isOwner() ||
+        (
+          isActiveEmployee() &&
+          ('status' in request.resource.data) &&
+          request.resource.data.status is string &&
+          request.resource.data.status.lower() == 'pending'
+        )
+      );
+      allow update, delete: if isValidId(id) && isOwner();
+    }
+
+    match /approvals/{id} {
+      allow list: if isOwner() || isActiveEmployee();
+      allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
+      allow create: if isValidId(id) && (
+        isOwner() ||
+        (
+          isActiveEmployee() &&
+          ('status' in request.resource.data) &&
+          request.resource.data.status is string &&
+          request.resource.data.status.lower() == 'pending'
+        )
+      );
+      allow update, delete: if isValidId(id) && isOwner();
+    }
+
+    // ------------------------------------------------------------------------
+    // Operational Records (/projects, /clients) - Financial Overrides Protected
+    // ------------------------------------------------------------------------
+    match /projects/{id} {
+      allow list: if isOwner() || isActiveEmployee();
+      allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
+      allow create: if isValidId(id) && (isOwner() || isActiveEmployee());
+      allow update: if isValidId(id) && (
+        isOwner() ||
+        (
+          isActiveEmployee() &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'calculatedCost',
+            'finalCost',
+            'cost',
+            'amount',
+            'totalCost',
+            'designerCommission',
+            'designerFee',
+            'salesCommission',
+            'commission',
+            'totalCommission',
+            'isCommissionLocked',
+            'isZeroCommissionApproved',
+            'payoutHistory',
+            'incentivePaidInSlip',
+            'rate',
+            'projectValue',
+            'projectCost',
+            'pricingCategory',
+            'invoicedInPeriod',
+            'invoiceId',
+            'invoiceNo',
+            'invoiceStatus',
+            'paymentStatus',
+            'payment_status'
+          ])
+        )
+      );
+      allow delete: if isValidId(id) && isOwner();
+    }
+
+    match /clients/{id} {
+      allow list: if isOwner() || isActiveEmployee();
+      allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
+      allow create: if isValidId(id) && (isOwner() || isActiveEmployee());
+      allow update: if isValidId(id) && (
+        isOwner() ||
+        (
+          isActiveEmployee() &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'pricingCategory',
+            'pricingCategoryHistory',
+            'commercialModel',
+            'subscriptionPlan',
+            'status'
+          ])
+        )
+      );
+      allow delete: if isValidId(id) && isOwner();
+    }
+
+    // ------------------------------------------------------------------------
+    // Default Deny Catch-All
+    // ------------------------------------------------------------------------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

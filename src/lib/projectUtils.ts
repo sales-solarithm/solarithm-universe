@@ -35,6 +35,43 @@ export {
   toCanonicalScopeDisplay
 } from './taxonomyService';
 
+export const MASTER_SCOPE_TAXONOMY: Record<string, string> = {
+  predesign: 'Pre-Design',
+  predesignapartment: 'Pre-Design Apartment',
+  postdesign: 'Post-Design',
+  pvsyst: 'PVsyst',
+  pipecalculation: 'Pipe Calculation',
+  ceilayouts: 'CEI Layouts',
+  ceilayout: 'CEI Layouts',
+  ceig: 'CEI Layouts',
+  ceiglayout: 'CEI Layouts',
+  ceiglayouts: 'CEI Layouts',
+  ifpprocess: 'IFP Process',
+  ifp: 'IFP Process',
+  galayout: 'GA Layout',
+  galayouts: 'GA Layout',
+  sld: 'SLD',
+  singlelinediagram: 'SLD',
+  detaildesign: 'Detailed Engineering',
+  detailedengineering: 'Detailed Engineering',
+  detailengineering: 'Detailed Engineering',
+  detaildesignpackage1: 'Detail Design Package 1',
+  detaildesignpackage2staad: 'Detail Design Package 2 (STAAD)',
+  asbuilt: 'As-Built Drawings',
+  asbuiltdrawings: 'As-Built Drawings',
+  bom: 'Bill of Materials',
+  billofmaterials: 'Bill of Materials',
+  pestamping: 'PE Stamping',
+  interconnection: 'Interconnection Package',
+  interconnectionpackage: 'Interconnection Package',
+  permitpackage: 'Permit Package',
+  staadreport: 'Staad Report',
+  structureanalysis: 'Structure Analysis',
+  civilbop: 'Civil / BOP',
+  statutoryapproval: 'Statutory Approvals',
+  statutoryapprovals: 'Statutory Approvals',
+};
+
 /**
  * Case-insensitive and whitespace/hyphen-agnostic scope normalization key
  * e.g. "Pipe Calculation", "PIPE CALCULATION", "pipe_calculation", "pipe-calculation" -> "pipecalculation"
@@ -47,11 +84,17 @@ export function normalizeScopeKey(str: any): string {
 }
 
 /**
- * Standardized TitleCase scope formatter preserving standard acronyms (CEI, CEIG, PVsyst, SLD, GA, BOM, etc.)
+ * Resolves a single scope token against MASTER_SCOPE_TAXONOMY first,
+ * falling back to clean TitleCase (preserving technical acronyms, never bypassing with raw UPPERCASE).
  */
-export function formatScopeTitleCase(str: any): string {
-  const trimmed = String(str || '').trim();
+export function resolveSingleScope(raw: unknown): string {
+  const trimmed = String(raw || '').trim();
   if (!trimmed) return '';
+
+  const normalizedKey = trimmed.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (normalizedKey && MASTER_SCOPE_TAXONOMY[normalizedKey]) {
+    return MASTER_SCOPE_TAXONOMY[normalizedKey];
+  }
 
   const specialWords: Record<string, string> = {
     cei: 'CEI',
@@ -64,7 +107,8 @@ export function formatScopeTitleCase(str: any): string {
     kw: 'kW',
     kwp: 'kWp',
     mw: 'MW',
-    ga: 'GA'
+    ga: 'GA',
+    staad: 'STAAD'
   };
 
   const isAllUpper = trimmed === trimmed.toUpperCase() && /[A-Z]/.test(trimmed);
@@ -85,6 +129,40 @@ export function formatScopeTitleCase(str: any): string {
       return token.charAt(0).toUpperCase() + token.slice(1);
     })
     .join('');
+}
+
+/**
+ * Unified Scope display formatter supporting both single and compound scopes (+ or , separated).
+ */
+export function formatScopeDisplay(raw: unknown): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+
+  if (trimmed.includes('+')) {
+    return trimmed
+      .split('+')
+      .map((part) => resolveSingleScope(part))
+      .filter(Boolean)
+      .join(' + ');
+  }
+
+  if (trimmed.includes(',')) {
+    return trimmed
+      .split(',')
+      .map((part) => resolveSingleScope(part))
+      .filter(Boolean)
+      .join(' + ');
+  }
+
+  return resolveSingleScope(trimmed);
+}
+
+/**
+ * Standardized TitleCase scope formatter preserving standard acronyms (CEI, CEIG, PVsyst, SLD, GA, BOM, etc.)
+ * Always checks MASTER_SCOPE_TAXONOMY first before TitleCase formatting.
+ */
+export function formatScopeTitleCase(str: any): string {
+  return formatScopeDisplay(str);
 }
 
 export const MONTH_OPTIONS = [
@@ -1334,39 +1412,14 @@ export function findMatchingCapacityRow(capacityRows: any[], capacity: number): 
 
   for (const row of capacityRows) {
     if (!row) continue;
-    const range = String(row.capacityRange || '').toUpperCase().trim();
-    let min = 0;
-    let max = Infinity;
-    let isAbove = false;
-
-    if (range.includes('-')) {
-      const parts = range.split('-');
-      const pMin = parseFloat(parts[0].replace(/[^\d.]/g, ''));
-      const pMax = parseFloat(parts[1].replace(/[^\d.]/g, ''));
-      min = !isNaN(pMin) ? pMin : 0;
-      max = !isNaN(pMax) ? pMax : Infinity;
-    } else if (range.includes('ABOVE') || range.includes('>')) {
-      const num = parseFloat(range.replace('ABOVE', '').replace('>', '').replace(/[^\d.]/g, ''));
-      min = !isNaN(num) ? num : 0;
-      max = Infinity;
-      isAbove = true;
-    } else if (range.includes('UP TO') || range.includes('<=')) {
-      const num = parseFloat(range.replace('UP TO', '').replace('<=', '').replace(/[^\d.]/g, ''));
-      min = 0;
-      max = !isNaN(num) ? num : Infinity;
-    } else if (range.includes('<')) {
-      const num = parseFloat(range.replace('<', '').replace(/[^\d.]/g, ''));
-      min = 0;
-      max = !isNaN(num) ? num : Infinity;
-    } else {
-      const num = parseFloat(range.replace(/[^\d.]/g, ''));
-      if (!isNaN(num)) {
-        min = 0;
-        max = num;
-      }
-    }
-
-    parsedSlabs.push({ min, max, isAbove, row });
+    const rawRange = String(row.capacityRange || row.range || row.slab || '');
+    const bounds = parseCapacityRangeBounds(rawRange, row.unit);
+    parsedSlabs.push({
+      min: bounds.minKw,
+      max: bounds.maxKw,
+      isAbove: bounds.isAbove,
+      row
+    });
   }
 
   if (parsedSlabs.length === 0) {
@@ -1421,10 +1474,14 @@ export function findMatchingCapacityRow(capacityRows: any[], capacity: number): 
  */
 export function calculateSlabCost(row: any, capacity: number): number {
   if (!row) return 0;
-  const price = Number(row.price || row.basePrice || 0);
+  const price = isZeroOrPositive(row.price)
+    ? Number(row.price)
+    : isZeroOrPositive(row.basePrice)
+      ? Number(row.basePrice)
+      : 0;
   const type = String(row.priceType || '').toLowerCase();
   if (type.includes('kw')) {
-    return price * capacity;
+    return price * Math.max(0, safeNumber(capacity));
   }
   return price;
 }
@@ -1434,9 +1491,13 @@ export function calculateSlabCost(row: any, capacity: number): number {
  */
 export function calculateSlabCommission(row: any, capacity: number, maxCommission?: number, minCommission?: number): number {
   if (!row) return 0;
-  const price = Number(row.price || row.basePrice || 0);
+  const price = isZeroOrPositive(row.price)
+    ? Number(row.price)
+    : isZeroOrPositive(row.basePrice)
+      ? Number(row.basePrice)
+      : 0;
   const type = String(row.priceType || '').toLowerCase();
-  let rawCommission = type.includes('kw') ? price * capacity : price;
+  let rawCommission = type.includes('kw') ? price * Math.max(0, safeNumber(capacity)) : price;
   
   // Floor check: If small project (e.g. 3 or 8 kW) and minCommission provided, apply floor
   if (minCommission && minCommission > 0 && rawCommission < minCommission && rawCommission > 0) {

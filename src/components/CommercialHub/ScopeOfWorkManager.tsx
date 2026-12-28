@@ -30,6 +30,9 @@ import {
   FolderKanban
 } from 'lucide-react';
 import { FALLBACK_SCOPES } from './ClientPricingMatrix';
+import { useDebounce } from '@/src/hooks/useDebounce';
+import { withTimeout } from '@/src/lib/utils';
+import TableSkeleton from '@/src/components/TableSkeleton';
 
 export const SOLARITHM_PRESET_SCOPES: ScopeDocument[] = [
   {
@@ -96,6 +99,8 @@ export function ScopeOfWorkManager() {
   const [scopes, setScopes] = useState<ScopeDocument[]>([]);
   const [pricingRules, setPricingRules] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearchQuery = useDebounce(searchQuery, 200);
+  const effectiveSearchQuery = searchQuery.trim() === '' ? '' : debouncedSearchQuery;
   const [isLoading, setIsLoading] = useState(true);
   const [statusNotice, setStatusNotice] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
 
@@ -115,28 +120,44 @@ export function ScopeOfWorkManager() {
   // Listen to /scopes
   useEffect(() => {
     setIsLoading(true);
-    const unsub = onSnapshot(collection(db, COLLECTIONS.SCOPES), (snap) => {
-      if (!snap.empty) {
-        const loaded: ScopeDocument[] = snap.docs.map((d) => {
-          const data = d.data();
-          const canonicalName = toCanonicalScopeDisplay(String(data.name || d.id));
-          return {
-            id: d.id,
-            name: canonicalName,
-            hasSubServices: Boolean(data.hasSubServices),
-            subServices: Array.isArray(data.subServices) ? data.subServices : [],
-            createdAt: data.createdAt,
-            updatedAt: data.updatedAt
-          };
-        });
-        setScopes(loaded);
-      } else {
-        // Fallback default scopes if empty
-        setScopes(SOLARITHM_PRESET_SCOPES);
-      }
+    const safetyTimer = setTimeout(() => {
       setIsLoading(false);
-    });
-    return () => unsub();
+    }, 8000);
+    const unsub = onSnapshot(
+      collection(db, COLLECTIONS.SCOPES),
+      (snap) => {
+        clearTimeout(safetyTimer);
+        if (!snap.empty) {
+          const loaded: ScopeDocument[] = snap.docs.map((d) => {
+            const data = d.data();
+            const canonicalName = toCanonicalScopeDisplay(String(data.name || d.id));
+            return {
+              id: d.id,
+              name: canonicalName,
+              hasSubServices: Boolean(data.hasSubServices),
+              subServices: Array.isArray(data.subServices) ? data.subServices : [],
+              createdAt: data.createdAt,
+              updatedAt: data.updatedAt
+            };
+          });
+          setScopes(loaded);
+        } else {
+          // Fallback default scopes if empty
+          setScopes(SOLARITHM_PRESET_SCOPES);
+        }
+        setIsLoading(false);
+      },
+      (err) => {
+        clearTimeout(safetyTimer);
+        console.warn('[ScopeOfWorkManager] Scopes listener error:', err);
+        setScopes((prev) => (prev.length > 0 ? prev : SOLARITHM_PRESET_SCOPES));
+        setIsLoading(false);
+      }
+    );
+    return () => {
+      clearTimeout(safetyTimer);
+      unsub();
+    };
   }, []);
 
   // Listen to /pricingRules for active rule count & sub-service reconciliation
@@ -239,14 +260,14 @@ export function ScopeOfWorkManager() {
 
   // Filtered scopes
   const filteredScopes = useMemo(() => {
-    const q = searchQuery.toLowerCase().trim();
+    const q = effectiveSearchQuery.toLowerCase().trim();
     if (!q) return reconciledScopes;
     return reconciledScopes.filter((s) => {
       const matchName = s.name.toLowerCase().includes(q);
       const matchSubs = s.subServices.some((sub) => sub.toLowerCase().includes(q));
       return matchName || matchSubs;
     });
-  }, [reconciledScopes, searchQuery]);
+  }, [reconciledScopes, effectiveSearchQuery]);
 
   // Open Add Modal
   const handleOpenAdd = () => {
@@ -312,7 +333,11 @@ export function ScopeOfWorkManager() {
         ...(editingScope ? {} : { createdAt: serverTimestamp() })
       });
 
-      await setDoc(doc(db, COLLECTIONS.SCOPES, scopeId), payload, { merge: true });
+      await withTimeout(
+        setDoc(doc(db, COLLECTIONS.SCOPES, scopeId), payload, { merge: true }),
+        20000,
+        'Saving scope timed out.'
+      );
 
       setStatusNotice({
         text: `Scope "${cleanName}" saved successfully! ✓`,
@@ -332,7 +357,11 @@ export function ScopeOfWorkManager() {
     if (!deletingScope) return;
     try {
       setIsDeleting(true);
-      await deleteDoc(doc(db, COLLECTIONS.SCOPES, deletingScope.id));
+      await withTimeout(
+        deleteDoc(doc(db, COLLECTIONS.SCOPES, deletingScope.id)),
+        20000,
+        'Deleting scope timed out.'
+      );
       setStatusNotice({ text: `Scope "${deletingScope.name}" deleted ✓`, type: 'info' });
       setDeletingScope(null);
     } catch (err: any) {
@@ -361,7 +390,7 @@ export function ScopeOfWorkManager() {
         batch.set(ref, payload, { merge: true });
       }
 
-      await batch.commit();
+      await withTimeout(batch.commit(), 20000, 'Seeding scopes timed out.');
       setScopes(SOLARITHM_PRESET_SCOPES);
       setStatusNotice({ text: `Seeded ${SOLARITHM_PRESET_SCOPES.length} standard Solarithm engineering scopes ✓`, type: 'success' });
     } catch (err: any) {
@@ -445,6 +474,9 @@ export function ScopeOfWorkManager() {
       </div>
 
       {/* Scopes Grid List */}
+      {isLoading && scopes.length === 0 ? (
+        <TableSkeleton rows={4} cols={4} />
+      ) : (
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {filteredScopes.map((scope) => (
           <div
@@ -524,6 +556,7 @@ export function ScopeOfWorkManager() {
           </div>
         ))}
       </div>
+      )}
 
       {/* Add / Edit Scope Modal */}
       {isModalOpen && (

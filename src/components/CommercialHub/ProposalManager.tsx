@@ -38,6 +38,9 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { STANDARD_CATEGORIES } from './ClientPricingMatrix';
+import { useDebounce } from '@/src/hooks/useDebounce';
+import { withTimeout } from '@/src/lib/utils';
+import TableSkeleton from '@/src/components/TableSkeleton';
 
 export const FALLBACK_INITIAL_PROPOSALS: ProposalDocument[] = [
   {
@@ -86,6 +89,8 @@ export function ProposalManager() {
   const [proposals, setProposals] = useState<ProposalDocument[]>([]);
   const [pricingCategories, setPricingCategories] = useState<string[]>(STANDARD_CATEGORIES);
   const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearchQuery = useDebounce(searchQuery, 200);
+  const effectiveSearchQuery = searchQuery.trim() === '' ? '' : debouncedSearchQuery;
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [isLoading, setIsLoading] = useState(true);
   const [statusNotice, setStatusNotice] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
@@ -98,6 +103,7 @@ export function ProposalManager() {
   const [modalClientName, setModalClientName] = useState('');
   const [modalStatus, setModalStatus] = useState<'approved' | 'active' | 'pending' | 'draft'>('approved');
   const [isSaving, setIsSaving] = useState(false);
+  const [isImporting, setIsImporting] = useState(false);
 
   // Delete State
   const [deletingProposal, setDeletingProposal] = useState<ProposalDocument | null>(null);
@@ -108,28 +114,44 @@ export function ProposalManager() {
   // 1. Listen to proposals
   useEffect(() => {
     setIsLoading(true);
-    const unsub = onSnapshot(collection(db, COLLECTIONS.PROPOSALS), (snap) => {
-      if (!snap.empty) {
-        const loaded: ProposalDocument[] = snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            proposalNumber: data.proposalNumber || d.id,
-            pricingCategory: data.pricingCategory || 'T1',
-            clientName: data.clientName || '',
-            clientId: data.clientId || '',
-            status: data.status || 'approved',
-            createdAt: data.createdAt,
-            updatedAt: data.updatedAt
-          };
-        });
-        setProposals(loaded);
-      } else {
-        setProposals(FALLBACK_INITIAL_PROPOSALS);
-      }
+    const safetyTimer = setTimeout(() => {
       setIsLoading(false);
-    });
-    return () => unsub();
+    }, 8000);
+    const unsub = onSnapshot(
+      collection(db, COLLECTIONS.PROPOSALS),
+      (snap) => {
+        clearTimeout(safetyTimer);
+        if (!snap.empty) {
+          const loaded: ProposalDocument[] = snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              proposalNumber: data.proposalNumber || d.id,
+              pricingCategory: data.pricingCategory || 'T1',
+              clientName: data.clientName || '',
+              clientId: data.clientId || '',
+              status: data.status || 'approved',
+              createdAt: data.createdAt,
+              updatedAt: data.updatedAt
+            };
+          });
+          setProposals(loaded);
+        } else {
+          setProposals(FALLBACK_INITIAL_PROPOSALS);
+        }
+        setIsLoading(false);
+      },
+      (err) => {
+        clearTimeout(safetyTimer);
+        console.warn('[ProposalManager] Proposals listener error:', err);
+        setProposals((prev) => (prev.length > 0 ? prev : FALLBACK_INITIAL_PROPOSALS));
+        setIsLoading(false);
+      }
+    );
+    return () => {
+      clearTimeout(safetyTimer);
+      unsub();
+    };
   }, []);
 
   // 2. Real-time onSnapshot listener to /pricingRules and /pricingCategories so dropdowns always mirror active Price Engine tiers
@@ -171,7 +193,7 @@ export function ProposalManager() {
 
   // Filtered proposals
   const filteredProposals = useMemo(() => {
-    const q = searchQuery.toLowerCase().trim();
+    const q = effectiveSearchQuery.toLowerCase().trim();
     return proposals.filter((p) => {
       if (categoryFilter !== 'ALL' && p.pricingCategory.toLowerCase() !== categoryFilter.toLowerCase()) {
         return false;
@@ -182,7 +204,7 @@ export function ProposalManager() {
       const clientMatch = (p.clientName || '').toLowerCase().includes(q);
       return numMatch || catMatch || clientMatch;
     });
-  }, [proposals, searchQuery, categoryFilter]);
+  }, [proposals, effectiveSearchQuery, categoryFilter]);
 
   // Open Add Modal
   const handleOpenAdd = () => {
@@ -222,7 +244,11 @@ export function ProposalManager() {
         ...(editingProposal ? {} : { createdAt: serverTimestamp() })
       });
 
-      await setDoc(doc(db, COLLECTIONS.PROPOSALS, slugId), payload, { merge: true });
+      await withTimeout(
+        setDoc(doc(db, COLLECTIONS.PROPOSALS, slugId), payload, { merge: true }),
+        20000,
+        'Saving proposal timed out.'
+      );
 
       setStatusNotice({
         text: `Proposal "${cleanNum}" linked to Tier ${modalCategory} saved! ✓`,
@@ -242,7 +268,11 @@ export function ProposalManager() {
     if (!deletingProposal) return;
     try {
       setIsDeleting(true);
-      await deleteDoc(doc(db, COLLECTIONS.PROPOSALS, deletingProposal.id));
+      await withTimeout(
+        deleteDoc(doc(db, COLLECTIONS.PROPOSALS, deletingProposal.id)),
+        20000,
+        'Deleting proposal timed out.'
+      );
       setStatusNotice({ text: `Proposal "${deletingProposal.proposalNumber}" deleted ✓`, type: 'info' });
       setDeletingProposal(null);
     } catch (err: any) {
@@ -276,6 +306,7 @@ export function ProposalManager() {
     if (!file) return;
 
     try {
+      setIsImporting(true);
       setStatusNotice(null);
       const parsed = await parseProposalsWorkbook(file, pricingCategories);
 
@@ -309,7 +340,11 @@ export function ProposalManager() {
         });
       }
 
-      const committed = await commitChunkedFirestoreWrites(batchOps, 450);
+      const committed = await withTimeout(
+        commitChunkedFirestoreWrites(batchOps, 450),
+        25000,
+        'Proposal spreadsheet import timed out.'
+      );
       setStatusNotice({
         text: `Imported ${committed} proposal(s) from ${parsed.sheetNames.length} worksheet(s) ✓`,
         type: 'success'
@@ -317,6 +352,7 @@ export function ProposalManager() {
     } catch (err: any) {
       setStatusNotice({ text: `Failed to import spreadsheet: ${err?.message || 'Unknown error'}`, type: 'error' });
     } finally {
+      setIsImporting(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
@@ -368,11 +404,12 @@ export function ProposalManager() {
 
             <button
               type="button"
+              disabled={isImporting}
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-gray-100 dark:bg-[#252525] text-gray-700 dark:text-gray-200 hover:text-[#D4AF37] border border-gray-200 dark:border-[#333333] transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-gray-100 dark:bg-[#252525] text-gray-700 dark:text-gray-200 hover:text-[#D4AF37] border border-gray-200 dark:border-[#333333] transition-colors disabled:opacity-50"
             >
               <Upload className="w-3.5 h-3.5" />
-              <span>Import Excel</span>
+              <span>{isImporting ? 'Importing...' : 'Import Excel'}</span>
             </button>
             <input
               type="file"
@@ -424,7 +461,7 @@ export function ProposalManager() {
 
       {/* Proposals Directory Table */}
       <div className="bg-white dark:bg-[#1E1E1E] rounded-2xl border border-gray-200 dark:border-[#333333] overflow-hidden shadow-sm">
-        <div className="overflow-x-auto">
+        <div className="responsive-table-container">
           <table className="w-full text-left text-xs whitespace-nowrap">
             <thead>
               <tr className="bg-gray-100/60 dark:bg-[#222222] text-gray-600 dark:text-gray-400 uppercase text-[11px] border-b border-gray-200 dark:border-[#333333]">
@@ -437,59 +474,65 @@ export function ProposalManager() {
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100 dark:divide-[#2C2C2C]">
-              {filteredProposals.map((prop, idx) => (
-                <tr
-                  key={prop.id}
-                  className="hover:bg-gray-50/80 dark:hover:bg-[#252525]/60 transition-colors"
-                >
-                  <td className="py-3 px-4 text-center font-mono text-gray-400 font-bold">
-                    {idx + 1}
-                  </td>
-                  <td className="py-3 px-4 font-bold text-gray-900 dark:text-white">
-                    <div className="flex items-center gap-2">
-                      <FileText className="w-3.5 h-3.5 text-[#D4AF37]" />
-                      <span className="font-mono text-[#D4AF37]">{prop.proposalNumber}</span>
-                    </div>
-                  </td>
-                  <td className="py-3 px-4">
-                    <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold bg-[#D4AF37]/15 text-[#D4AF37] border border-[#D4AF37]/30">
-                      Tier: {prop.pricingCategory}
-                    </span>
-                  </td>
-                  <td className="py-3 px-4 text-gray-700 dark:text-gray-300 font-medium">
-                    {prop.clientName || 'General / Multi-Client'}
-                  </td>
-                  <td className="py-3 px-4 text-center">
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                      {prop.status || 'Approved'}
-                    </span>
-                  </td>
-                  <td className="py-3 px-4 text-right space-x-1">
-                    <button
-                      type="button"
-                      onClick={() => handleOpenEdit(prop)}
-                      className="p-1.5 rounded-lg text-gray-400 hover:text-[#D4AF37] hover:bg-gray-100 dark:hover:bg-[#252525] transition-colors"
-                      title="Edit proposal"
+              {isLoading && proposals.length === 0 ? (
+                <TableSkeleton asTableRows rows={6} cols={6} />
+              ) : (
+                <>
+                  {filteredProposals.map((prop, idx) => (
+                    <tr
+                      key={prop.id}
+                      className="hover:bg-gray-50/80 dark:hover:bg-[#252525]/60 transition-colors"
                     >
-                      <Edit2 className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDeletingProposal(prop)}
-                      className="p-1.5 rounded-lg text-gray-400 hover:text-red-500 hover:bg-gray-100 dark:hover:bg-[#252525] transition-colors"
-                      title="Delete proposal"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </td>
-                </tr>
-              ))}
-              {filteredProposals.length === 0 && (
-                <tr>
-                  <td colSpan={6} className="py-8 text-center text-gray-500 dark:text-gray-400">
-                    No proposals match the current filter or search criteria.
-                  </td>
-                </tr>
+                      <td className="py-3 px-4 text-center font-mono text-gray-400 font-bold">
+                        {idx + 1}
+                      </td>
+                      <td className="py-3 px-4 font-bold text-gray-900 dark:text-white">
+                        <div className="flex items-center gap-2">
+                          <FileText className="w-3.5 h-3.5 text-[#D4AF37]" />
+                          <span className="font-mono text-[#D4AF37]">{prop.proposalNumber}</span>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold bg-[#D4AF37]/15 text-[#D4AF37] border border-[#D4AF37]/30">
+                          Tier: {prop.pricingCategory}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-gray-700 dark:text-gray-300 font-medium">
+                        {prop.clientName || 'General / Multi-Client'}
+                      </td>
+                      <td className="py-3 px-4 text-center">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                          {prop.status || 'Approved'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right space-x-1">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEdit(prop)}
+                          className="p-1.5 rounded-lg text-gray-400 hover:text-[#D4AF37] hover:bg-gray-100 dark:hover:bg-[#252525] transition-colors"
+                          title="Edit proposal"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeletingProposal(prop)}
+                          className="p-1.5 rounded-lg text-gray-400 hover:text-red-500 hover:bg-gray-100 dark:hover:bg-[#252525] transition-colors"
+                          title="Delete proposal"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {filteredProposals.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="py-8 text-center text-gray-500 dark:text-gray-400">
+                        No proposals match the current filter or search criteria.
+                      </td>
+                    </tr>
+                  )}
+                </>
               )}
             </tbody>
           </table>

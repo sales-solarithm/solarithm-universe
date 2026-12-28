@@ -97,6 +97,9 @@ import {
   doesClientMatchSalesRep
 } from '@/src/lib/projectUtils';
 import { syncInvoiceProjectsToFirestore } from '@/src/lib/projectSync';
+import { useDebounce } from '@/src/hooks/useDebounce';
+import { withTimeout } from '@/src/lib/utils';
+import TableSkeleton from '@/src/components/TableSkeleton';
 
 export type BillingTab = 'dashboard' | 'invoice' | 'history' | 'settings';
 
@@ -189,12 +192,12 @@ export default function BillingModule({
   clients: externalClients = [],
   projects: externalProjects = [],
   pricingRules: externalPricingRules = [],
-  users: externalUsers = [],
+  users: externalUsers,
   onNavigateToGlobalSettings
 }: BillingModuleProps) {
   const [internalUsers, setInternalUsers] = useState<any[]>([]);
   useEffect(() => {
-    if (externalUsers && externalUsers.length > 0) return;
+    if (externalUsers !== undefined) return;
     try {
       const unsub = onSnapshot(collection(db, 'users'), (snapshot) => {
         setInternalUsers(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
@@ -204,7 +207,7 @@ export default function BillingModule({
       // ignore
     }
   }, [externalUsers]);
-  const activeUsers = (externalUsers && externalUsers.length > 0) ? externalUsers : internalUsers;
+  const activeUsers = externalUsers !== undefined ? externalUsers : internalUsers;
 
   const { companySettings } = useCompanySettings();
   const {
@@ -242,6 +245,7 @@ export default function BillingModule({
   const [zoomLevel, setZoomLevel] = useState(75);
   const [isPdfExporting, setIsPdfExporting] = useState(false);
   const [pdfProgressText, setPdfProgressText] = useState('');
+  const [isSavingDraft, setIsSavingDraft] = useState(false);
 
   // Infinite write loop removed: payment sync is performed strictly on explicit user status change actions to prevent Firestore quota exhaustion.
 
@@ -278,6 +282,8 @@ export default function BillingModule({
 
   // Search & Filter states
   const [historySearch, setHistorySearch] = useState('');
+  const debouncedHistorySearch = useDebounce(historySearch, 200);
+  const effectiveHistorySearch = historySearch.trim() === '' ? '' : debouncedHistorySearch;
   const [statusFilter, setStatusFilter] = useState<'all' | 'PENDING' | 'PARTIALLY_PAID' | 'PAID' | 'CANCELLED'>('all');
   const [invoiceTypeFilter, setInvoiceTypeFilter] = useState<'all' | 'gst' | 'non_gst'>('all');
   const [salesPersonFilter, setSalesPersonFilter] = useState<string>('all');
@@ -287,7 +293,7 @@ export default function BillingModule({
   // Reset page when search, status, type, or sales person filter changes
   useEffect(() => {
     setHistoryCurrentPage(1);
-  }, [historySearch, statusFilter, invoiceTypeFilter, salesPersonFilter]);
+  }, [effectiveHistorySearch, statusFilter, invoiceTypeFilter, salesPersonFilter]);
 
   // Helper to extract raw sales person string from invoice or associated client
   const getInvoiceRawSalesPerson = useCallback((inv: InvoiceData): string => {
@@ -388,7 +394,7 @@ export default function BillingModule({
 
   // Chronologically sorted & filtered history invoices with dual-stream partitioning & sales rep filtering
   const filteredHistoryInvoices = useMemo(() => {
-    const q = historySearch.toLowerCase().trim();
+    const q = effectiveHistorySearch.toLowerCase().trim();
     return invoices
       .filter((inv) => {
         const matchSearch = !q || inv.invNo?.toLowerCase().includes(q) || inv.client?.name?.toLowerCase().includes(q);
@@ -441,7 +447,7 @@ export default function BillingModule({
         return matchSearch && matchStatus && matchType && matchSales;
       })
       .sort(compareInvoicesDateDesc);
-  }, [invoices, historySearch, statusFilter, invoiceTypeFilter, salesPersonFilter, getInvoiceSalesPerson, getInvoiceRawSalesPerson, activeUsers]);
+  }, [invoices, effectiveHistorySearch, statusFilter, invoiceTypeFilter, salesPersonFilter, getInvoiceSalesPerson, getInvoiceRawSalesPerson, activeUsers]);
 
   // Format helper for YYYY-MM -> Human Readable (e.g. '2026-09' -> 'September 2026')
   const formatMonthDisplay = (ym: string): string => {
@@ -769,15 +775,15 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
     triggerConfirm(
       'Supersede & Cancel Prior Invoice?',
       `Are you sure you want to cancel pending invoice #${pendingInvNo} and bill the full project amount on the current invoice?`,
-      () => {
+      async () => {
         try {
-          updateInvoiceStatus(pendingInvId, 'CANCELLED');
+          await updateInvoiceStatus(pendingInvId, 'CANCELLED');
           if (currentInvoice.clientId && billingMonth) {
             autoMapProjectsForClientAndMonth(currentInvoice.clientId, billingMonth, undefined, 'full');
           }
           showToast(`Invoice #${pendingInvNo} cancelled/superseded. Full amount applied to current invoice ✓`, 'success');
         } catch (e: any) {
-          showToast(`Failed to cancel invoice #${pendingInvNo}: ${e.message}`, 'error');
+          showToast(`Failed to cancel invoice #${pendingInvNo}: ${e?.message || 'Unknown error'}`, 'error');
         }
       }
     );
@@ -1015,11 +1021,15 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
         signature: companySettings.signature || settings.signature,
         bank: effectiveBank
       };
-      await exportInvoicePDF(
-        refreshedData,
-        mergedSettings,
-        (msg) => setPdfProgressText(msg),
-        companySettings
+      await withTimeout(
+        exportInvoicePDF(
+          refreshedData,
+          mergedSettings,
+          (msg) => setPdfProgressText(msg),
+          companySettings
+        ),
+        30000,
+        'PDF export timed out. Please try again.'
       );
       showToast('PDF downloaded successfully ✓', 'success');
     } catch (err: any) {
@@ -1053,9 +1063,13 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
       }
     } else {
       const updatedAmount = canonical === 'CANCELLED' ? 0 : (inv.amountReceived ?? 0);
-      // Pass externalProjects directly into updateInvoiceStatus so it syncs once without a getDocs scan
-      updateInvoiceStatus(inv.id, canonical, updatedAmount, externalProjects);
-      showToast(`Invoice ${inv.invNo} status updated to ${canonical} ✓ (Linked projects synced)`, 'success');
+      try {
+        // Pass externalProjects directly into updateInvoiceStatus so it syncs once without a getDocs scan
+        await updateInvoiceStatus(inv.id, canonical, updatedAmount, externalProjects);
+        showToast(`Invoice ${inv.invNo} status updated to ${canonical} ✓ (Linked projects synced)`, 'success');
+      } catch (e: any) {
+        showToast(e?.message || `Failed to update status for invoice ${inv.invNo}.`, 'error');
+      }
     }
   };
 
@@ -1837,14 +1851,16 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
               </button>
             </div>
 
-            {!invoices.length ? (
+            {!isLoaded && !invoices.length ? (
+              <TableSkeleton rows={5} cols={6} />
+            ) : !invoices.length ? (
               <div className="text-center py-12 text-gray-500 border border-dashed border-gray-200 dark:border-[#333333] rounded-lg">
                 <FileText className="w-10 h-10 mx-auto mb-2 text-[#D4AF37]" />
                 <p className="text-sm text-gray-600 dark:text-gray-400">No invoices created yet.</p>
                 <p className="text-xs text-gray-400 mt-1">Click &quot;New Invoice&quot; to get started.</p>
               </div>
             ) : (
-              <div className="overflow-x-auto w-full">
+              <div className="responsive-table-container w-full">
                 <table className="w-full text-left whitespace-nowrap text-xs min-w-[850px]">
                   <thead>
                     <tr className="text-gray-500 dark:text-gray-400 uppercase text-[11px] border-b border-gray-200 dark:border-[#333333]">
@@ -1958,25 +1974,40 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                 + New
               </button>
               <button
+                disabled={isSavingDraft}
                 onClick={async () => {
+                  if (isSavingDraft) return;
+                  setIsSavingDraft(true);
                   try {
                     const prevInvNo = currentInvoice.invNo;
-                    const saved = await saveCurrentDraft(currentInvoice);
-                    await syncInvoiceProjectsToFirestore(saved, saved.status, externalProjects);
+                    const saved = await withTimeout(
+                      saveCurrentDraft(currentInvoice),
+                      20000,
+                      'Saving draft timed out. Please check your connection and try again.'
+                    );
+                    await withTimeout(
+                      syncInvoiceProjectsToFirestore(saved, saved.status, externalProjects),
+                      15000,
+                      'Syncing linked projects timed out.'
+                    ).catch((syncErr) => {
+                      console.warn('[Billing] Post-save project sync warning:', syncErr);
+                    });
                     if (prevInvNo && saved.invNo !== prevInvNo) {
-                      showToast(`Draft saved as ${saved.invNo} ✓ (updated from ${prevInvNo} to avoid duplicate)`, 'success');
+                      showToast(`Saved ✓ as ${saved.invNo} (updated from ${prevInvNo} to avoid duplicate)`, 'success');
                     } else {
-                      showToast(`Draft ${saved.invNo} saved ✓`, 'success');
+                      showToast(`Saved ✓ (${saved.invNo})`, 'success');
                     }
                   } catch (err: any) {
                     console.error('Error saving draft:', err);
                     showToast(err?.message || 'Failed to save draft to Firestore. Please try again.', 'error');
+                  } finally {
+                    setIsSavingDraft(false);
                   }
                 }}
-                className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-lg bg-gray-100 dark:bg-[#2A2A2A] text-[#D4AF37] border border-gray-300 dark:border-[#D4AF37]/50"
+                className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-lg bg-gray-100 dark:bg-[#2A2A2A] text-[#D4AF37] border border-gray-300 dark:border-[#D4AF37]/50 disabled:opacity-50 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
-                <span>Save Draft</span>
+                <span>{isSavingDraft ? 'Saving...' : 'Save Draft'}</span>
               </button>
               <button
                 onClick={() => handleOpenPreview()}
@@ -2356,7 +2387,7 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                     Select a client in Step 2 to automatically populate line items from {formatMonthDisplay(billingMonth)} projects.
                   </div>
                 ) : (
-                  <div className="overflow-x-auto">
+                  <div className="responsive-table-container">
                     <table className="w-full text-left text-xs whitespace-nowrap">
                       <thead>
                         <tr className="text-gray-500 dark:text-gray-400 uppercase text-[10px] border-b border-gray-200 dark:border-[#2A2A2A]">
@@ -2670,7 +2701,7 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
               </div>
             </div>
 
-            <div className="overflow-x-auto w-full mt-4">
+            <div className="responsive-table-container w-full mt-4">
               <table className="w-full text-left whitespace-nowrap text-xs min-w-[900px]">
                 <thead>
                   <tr className="text-gray-500 dark:text-gray-400 uppercase text-[11px] border-b border-gray-200 dark:border-[#333333]">
@@ -2685,6 +2716,9 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                 </thead>
                 <tbody className="divide-y divide-gray-100 dark:divide-[#333333]">
                   {(() => {
+                    if (!isLoaded && invoices.length === 0) {
+                      return <TableSkeleton asTableRows rows={8} cols={7} />;
+                    }
                     if (filteredHistoryInvoices.length === 0) {
                       return (
                         <tr>

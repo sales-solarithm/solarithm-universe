@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, Search, X, Check } from 'lucide-react';
+import { useDebounce } from '@/src/hooks/useDebounce';
 
 export interface SearchableSelectOption {
   value: string;
@@ -57,6 +58,7 @@ export default function SearchableSelect({
   const [isMounted, setIsMounted] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearchQuery = useDebounce(searchQuery, 120);
   const [highlightedIndex, setHighlightedIndex] = useState(0);
   const [coords, setCoords] = useState<DropdownCoords>({
     left: 0,
@@ -195,7 +197,8 @@ export default function SearchableSelect({
 
   // Build visible flat options list (always starts with all options when query is empty)
   const visibleItems = useMemo(() => {
-    const q = String(searchQuery ?? '').trim().toLowerCase();
+    const activeQuery = searchQuery === '' ? '' : debouncedSearchQuery;
+    const q = String(activeQuery ?? '').trim().toLowerCase();
     const result: (SearchableSelectOption & { isAllOption?: boolean })[] = [];
 
     if (allOptionLabel !== undefined && allOptionLabel !== null) {
@@ -244,7 +247,7 @@ export default function SearchableSelect({
     }
 
     return result;
-  }, [safeOptions, searchQuery, allOptionLabel]);
+  }, [safeOptions, debouncedSearchQuery, searchQuery, allOptionLabel]);
 
   // Reset/clamp highlighted index when filtered list updates
   useEffect(() => {
