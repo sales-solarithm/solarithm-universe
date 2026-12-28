@@ -1,0 +1,646 @@
+@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=DM+Sans:wght@300;400;500;600;700&display=swap');
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  /* Brand Theme Variables */
+  --energy-orange:        #FF7A00;
+  --energy-orange-light:  #FF9E2C;
+  --energy-orange-dark:   #D95D00;
+  --energy-orange-deep:   #B84800;
+  --energy-glow:          rgba(255, 122, 0, 0.28);
+  --gold-light: #F0C842;
+  --gold:       #D4AF37;
+  --gold-dark:  #A87A00;
+  --charcoal:   #4A4A4A;
+  --charcoal-deep: #2C2C2C;
+  --charcoal-base: #121212;
+  --bg:         #F7F5F0;
+  --bg-panel:   #FFFFFF;
+  --border:     #E2D9C4;
+  --muted:      #7A7060;
+  --text:       #1E1C18;
+  --text-light: #5A5248;
+  --danger:     #C0392B;
+  --danger-bg:  #FDF0EF;
+  --success:    #1B6E3B;
+  --success-bg: #EAF3DE;
+  --info:       #D4AF37;
+  --info-bg:    #FDF9EC;
+  --font-head:  'Cormorant Garamond', Georgia, serif;
+  --font-body:  'DM Sans', system-ui, -apple-system, sans-serif;
+  --rad:        6px;
+  --rad-lg:     12px;
+  --sidebar-w:  236px;
+  --shadow-sm:  0 1px 3px rgba(44,44,44,0.06);
+  --shadow-md:  0 4px 20px rgba(44,44,44,0.08);
+}
+
+/* Root typography & scale enforcement */
+html {
+  font-size: 15px;
+}
+
+/* Light / Dark Mode Surface & Text Enforcements (UIX-01) */
+html.dark {
+  color-scheme: dark;
+}
+
+html:not(.dark) {
+  color-scheme: light;
+}
+
+body {
+  font-family: var(--font-body);
+  font-size: 0.9375rem; /* ~14px-15px */
+  line-height: 1.5;
+}
+
+/* Portal-wide table and input legibility scale-up */
+table:not(.pv-table) th {
+  font-size: 0.8125rem; /* ~13px */
+}
+
+table:not(.pv-table) td {
+  font-size: 0.9375rem; /* ~14px-15px */
+}
+
+input:not([type="checkbox"]):not([type="radio"]):not(.pv-input),
+select:not(.pv-select),
+textarea:not(.pv-textarea) {
+  font-size: 0.9375rem; /* ~14px-15px */
+}
+
+/* Printable A4 Specifications */
+.a4-page {
+  width: 210mm;
+  min-height: 297mm;
+  height: 297mm;
+  background: white;
+  box-shadow: var(--shadow-md);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  flex-shrink: 0;
+  overflow: hidden;
+  position: relative;
+  font-family: var(--font-body);
+  color: var(--text);
+  box-sizing: border-box;
+}
+
+.a4-content {
+  padding: 10mm 12mm 4mm 12mm;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.a4-content > * { margin-bottom: 5mm; }
+.a4-content > *:last-child { margin-bottom: 0; }
+.a4-page-label {
+  position: absolute;
+  top: -22px;
+  left: 0;
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 500;
+  letter-spacing: 0.5px;
+}
+
+/* Header band */
+.pv-header-band {
+  background: var(--charcoal-deep);
+  padding: 5mm 6mm;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 5mm;
+  border-radius: var(--rad);
+  box-sizing: border-box;
+}
+.pv-company-area { display: flex; align-items: flex-start; gap: 4mm; min-width: 0; flex: 1; }
+.pv-logo { width: 15mm; height: 15mm; flex-shrink: 0; object-fit: contain; }
+.pv-company-info { min-width: 0; }
+.pv-company-name {
+  font-family: var(--font-head);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--gold-light);
+  letter-spacing: 1.2px;
+  line-height: 1.25;
+  word-break: break-word;
+}
+.pv-company-tagline { font-size: 10px; font-weight: 500; color: #B8A888; letter-spacing: 0.8px; margin-top: 2px; }
+.pv-company-gstin { font-size: 10px; font-weight: 500; color: #B0986A; margin-top: 3px; }
+.pv-contact-block { text-align: right; flex-shrink: 0; font-size: 10px; color: #C0B090; line-height: 1.7; }
+.pv-contact-block .pv-contact-line { display: flex; align-items: center; justify-content: flex-end; gap: 5px; }
+.pv-contact-block svg { width: 11px; height: 11px; flex-shrink: 0; }
+
+/* Meta strip */
+.pv-meta-strip {
+  background: var(--gold-light);
+  padding: 4mm 6mm;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5mm;
+  border-radius: var(--rad);
+  box-sizing: border-box;
+}
+.pv-meta-title {
+  font-family: var(--font-head);
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--charcoal-deep);
+  letter-spacing: 4px;
+  text-transform: uppercase;
+}
+.pv-meta-fields { display: flex; gap: 5mm; }
+.pv-meta-field { text-align: right; }
+.pv-meta-field-label { font-size: 9px; font-weight: 500; color: var(--charcoal); letter-spacing: 0.4px; margin-bottom: 2px; }
+.pv-meta-field-value {
+  font-family: var(--font-body), sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--charcoal-deep);
+  background: rgba(255,255,255,0.55);
+  border: 1px solid rgba(0,0,0,0.12);
+  border-radius: 4px;
+  padding: 0 10px;
+  height: 24px;
+  min-height: 24px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+}
+
+/* Client / project grid (page 1 only) */
+.pv-info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5mm; }
+.pv-block-title {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  color: var(--gold-dark);
+  border-bottom: 1.5px solid var(--gold-light);
+  padding-bottom: 2mm;
+  margin-bottom: 2.5mm;
+}
+.pv-info-row { display: flex; align-items: center; gap: 6px; margin-bottom: 1.5mm; font-size: 11px; line-height: 1.4; }
+.pv-info-row .pv-label { min-width: 24mm; color: var(--muted); font-weight: 500; flex-shrink: 0; line-height: 1.4; }
+.pv-info-row .pv-value { color: var(--text); line-height: 1.4; }
+.pv-address-block { margin-bottom: 1.5mm; font-size: 11px; }
+.pv-address-block .pv-label { color: var(--muted); font-weight: 500; margin-bottom: 0.5mm; }
+.pv-address-block .pv-address-value { color: var(--text); line-height: 1.4; }
+.pv-summary-row { display: flex; gap: 4mm; margin-bottom: 2.5mm; }
+.pv-summary-stat {
+  flex: 1;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--rad);
+  padding: 2.5mm 3.5mm;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 15mm;
+  box-sizing: border-box;
+}
+.pv-summary-stat-label { font-size: 8.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; line-height: 1.2; }
+.pv-summary-stat-value { font-family: var(--font-body), sans-serif; font-weight: 700; font-size: 14px; color: var(--gold-dark); line-height: 1.2; margin-top: 1mm; }
+
+/* Table */
+table.pv-table { width: 100%; border-collapse: collapse; font-size: 10.5px; table-layout: fixed; }
+table.pv-table thead tr { background: var(--charcoal-deep); color: var(--gold-light); }
+table.pv-table thead th { padding: 2mm 2.5mm; font-weight: 500; font-size: 9.5px; letter-spacing: 0.4px; text-align: left; vertical-align: middle !important; height: 32px; line-height: 1.2; }
+table.pv-table thead th:first-child { width: 7%; text-align: center; }
+table.pv-table thead th:nth-child(2) { width: 34%; }
+table.pv-table thead th:nth-child(3) { width: 21%; }
+table.pv-table thead th:nth-child(4) { width: 18%; text-align: right; }
+table.pv-table thead th:nth-child(5) { width: 20%; text-align: right; }
+table.pv-table tbody td { padding: 2.5mm 2.5mm; border-bottom: 0.4px solid var(--border); vertical-align: middle !important; line-height: 1.4 !important; word-break: break-word; }
+table.pv-table tbody td:first-child { text-align: center; color: var(--muted); }
+table.pv-table tbody td:nth-child(4), table.pv-table tbody td:nth-child(5) { text-align: right; }
+table.pv-table tbody td:last-child { font-weight: 600; }
+table.pv-table tbody tr:nth-child(even) { background: #FDFBF7; }
+
+/* Totals / bank / terms (last page) */
+.pv-bottom-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5mm; }
+.pv-bank-row { display: flex; align-items: center; gap: 4px; margin-bottom: 1.3mm; font-size: 10px; line-height: 1.4; }
+.pv-bank-row .pv-label { min-width: 26mm; color: var(--muted); flex-shrink: 0; line-height: 1.4; }
+.pv-bank-row span { line-height: 1.4; }
+.pv-totals-table { width: 100%; font-size: 10.5px; border-collapse: collapse; }
+.pv-totals-table td { padding: 1.2mm 0; vertical-align: middle; line-height: 1.4; }
+.pv-totals-table td:first-child { color: var(--muted); }
+.pv-totals-table td:last-child { text-align: right; font-weight: 500; }
+.pv-totals-divider { height: 1px; background: var(--border); margin: 1mm 0; }
+.pv-grand-total {
+  background: var(--charcoal-deep);
+  border-radius: var(--rad);
+  padding: 2.5mm 4.5mm;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 2mm;
+  min-height: 10mm;
+  box-sizing: border-box;
+}
+.pv-grand-total .gl { font-size: 10.5px; font-weight: 600; color: var(--gold-light); letter-spacing: 1.5px; text-transform: uppercase; display: flex; align-items: center; line-height: 1; }
+.pv-grand-total .ga { font-family: var(--font-body), sans-serif; font-weight: 700; font-size: 17px; color: var(--gold-light); display: flex; align-items: center; line-height: 1; }
+
+.pv-terms-sig-grid { display: grid; grid-template-columns: 1.2fr 1fr; gap: 5mm; margin-top: 5mm; }
+.pv-terms-list { list-style: none; font-size: 9.5px; color: var(--text-light); margin: 0; padding: 0; }
+.pv-terms-list li { display: flex; gap: 5px; margin-bottom: 1.2mm; }
+.pv-terms-list li::before { content: '•'; color: var(--gold); font-weight: 700; flex-shrink: 0; }
+.pv-sig-block { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 2mm; text-align: center; }
+.pv-sig-company { font-family: var(--font-head); font-size: 11px; font-weight: 600; color: var(--gold-dark); }
+.pv-sig-img-wrap {
+  border: 1px dashed var(--gold);
+  border-radius: var(--rad);
+  min-height: 16mm;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #FFFDF6;
+}
+.pv-sig-img-wrap img { max-height: 14mm; max-width: 90%; object-fit: contain; }
+.pv-sig-label {
+  font-size: 9.5px;
+  color: var(--muted);
+  border-top: 1px solid var(--border);
+  padding-top: 1.5mm;
+  width: 100%;
+  letter-spacing: 0.5px;
+}
+
+/* Continued note + footer */
+.pv-continued-note { text-align: right; font-size: 10px; font-style: italic; color: var(--gold-dark); font-weight: 500; }
+.pv-footer {
+  background: var(--charcoal-deep);
+  padding: 3mm 12mm;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4mm;
+  box-sizing: border-box;
+  min-height: 24px;
+}
+.pv-footer-text { font-size: 9.5px; color: var(--muted); letter-spacing: 0.4px; display: flex; align-items: center; line-height: 1; }
+.pv-footer-page { font-size: 9.5px; color: #C0B090; letter-spacing: 0.5px; display: flex; align-items: center; line-height: 1; }
+.pv-footer-brand { font-family: var(--font-head); font-size: 12px; color: var(--gold); letter-spacing: 1.5px; display: flex; align-items: center; line-height: 1; }
+.pv-table-cont-label { font-size: 9.5px; color: var(--gold-dark); font-weight: 600; letter-spacing: 1px; text-transform: uppercase; margin-bottom: 1.5mm; }
+
+#measure-root { position: absolute; top: -9999px; left: -9999px; visibility: hidden; pointer-events: none; }
+#measure-root .a4-measure { box-sizing: border-box; }
+#measure-root .a4-measure table.pv-table { table-layout: fixed; }
+#pdf-render-root { position: absolute; top: -99999px; left: -99999px; }
+.pv-page-label-ui { color: #E5E7EB; font-size: 12px; font-weight: 600; letter-spacing: 0.5px; }
+.preview-page-scale-wrap { overflow: hidden; box-shadow: 0 4px 20px rgba(0,0,0,0.5); }
+.pv-bottom-wrap { display: block; }
+
+/* ==========================================================================
+   Light Mode Contrast & Surface Inversion Enforcement (UIX-01)
+   Ensures custom dark background classes (.bg-[#1E1E1E], .bg-[#141414], etc.)
+   automatically invert to clean light surfaces under html:not(.dark) / html.light
+   ========================================================================== */
+
+/* 1. Primary Card & Container Inversions (Dark Hex to Clean White) */
+html:not(.dark) .bg-\[\#0E0E0E\],
+html:not(.dark) .bg-\[\#121212\],
+html:not(.dark) .bg-\[\#131313\],
+html:not(.dark) .bg-\[\#141414\],
+html:not(.dark) .bg-\[\#151515\],
+html:not(.dark) .bg-\[\#161616\],
+html:not(.dark) .bg-\[\#171717\],
+html:not(.dark) .bg-\[\#181818\],
+html:not(.dark) .bg-\[\#1A1A1A\],
+html:not(.dark) .bg-\[\#1C1C1C\],
+html:not(.dark) .bg-\[\#1E1E1E\],
+html:not(.dark) .bg-\[\#1e1e1e\],
+html:not(.dark) .bg-\[\#1F1F1F\],
+html:not(.dark) .bg-\[\#1f1f1f\],
+html:not(.dark) .bg-\[\#202020\],
+html:not(.dark) .bg-\[\#202024\],
+html:not(.dark) .bg-\[\#202025\],
+html:not(.dark) .bg-\[\#222222\],
+html:not(.dark) .bg-\[\#222225\],
+html:not(.dark) .bg-\[\#222226\],
+html:not(.dark) .bg-\[\#242424\],
+html:not(.dark) .bg-\[\#252525\],
+html:not(.dark) .bg-\[\#262626\],
+html:not(.dark) .bg-\[\#262629\],
+html:not(.dark) .bg-\[\#26262b\],
+html:not(.dark) .bg-\[\#161B22\],
+html.light .bg-\[\#0E0E0E\],
+html.light .bg-\[\#121212\],
+html.light .bg-\[\#131313\],
+html.light .bg-\[\#141414\],
+html.light .bg-\[\#151515\],
+html.light .bg-\[\#161616\],
+html.light .bg-\[\#171717\],
+html.light .bg-\[\#181818\],
+html.light .bg-\[\#1A1A1A\],
+html.light .bg-\[\#1C1C1C\],
+html.light .bg-\[\#1E1E1E\],
+html.light .bg-\[\#1e1e1e\],
+html.light .bg-\[\#1F1F1F\],
+html.light .bg-\[\#1f1f1f\],
+html.light .bg-\[\#202020\],
+html.light .bg-\[\#202024\],
+html.light .bg-\[\#202025\],
+html.light .bg-\[\#222222\],
+html.light .bg-\[\#222225\],
+html.light .bg-\[\#222226\],
+html.light .bg-\[\#242424\],
+html.light .bg-\[\#252525\],
+html.light .bg-\[\#262626\],
+html.light .bg-\[\#262629\],
+html.light .bg-\[\#26262b\],
+html.light .bg-\[\#161B22\] {
+  background-color: #FFFFFF !important;
+  color: #0F172A !important;
+}
+
+/* 2. Inner Cards, Sub-Strips & Table Headers (Dark Hex to Slate Gray #F8FAFC) */
+html:not(.dark) .bg-\[\#282828\],
+html:not(.dark) .bg-\[\#2A2A2A\],
+html:not(.dark) .bg-\[\#2C2C2C\],
+html:not(.dark) .bg-\[\#2c2c30\],
+html:not(.dark) .bg-\[\#2c2c31\],
+html:not(.dark) .bg-\[\#2E2E2E\],
+html:not(.dark) .bg-\[\#2e2e2e\],
+html:not(.dark) .bg-\[\#2F2F2F\],
+html:not(.dark) .bg-\[\#303030\],
+html:not(.dark) .bg-\[\#333333\],
+html:not(.dark) .bg-\[\#383838\],
+html:not(.dark) .bg-\[\#3A3A3A\],
+html.light .bg-\[\#282828\],
+html.light .bg-\[\#2A2A2A\],
+html.light .bg-\[\#2C2C2C\],
+html.light .bg-\[\#2c2c30\],
+html.light .bg-\[\#2c2c31\],
+html.light .bg-\[\#2E2E2E\],
+html.light .bg-\[\#2e2e2e\],
+html.light .bg-\[\#2F2F2F\],
+html.light .bg-\[\#303030\],
+html.light .bg-\[\#333333\],
+html.light .bg-\[\#383838\],
+html.light .bg-\[\#3A3A3A\] {
+  background-color: #F8FAFC !important;
+  color: #0F172A !important;
+}
+
+/* 3. Border Inversions (Dark Hex to Slate Border #E2E8F0) */
+html:not(.dark) .border-\[\#222222\],
+html:not(.dark) .border-\[\#222226\],
+html:not(.dark) .border-\[\#242424\],
+html:not(.dark) .border-\[\#242429\],
+html:not(.dark) .border-\[\#252525\],
+html:not(.dark) .border-\[\#262626\],
+html:not(.dark) .border-\[\#262629\],
+html:not(.dark) .border-\[\#27272a\],
+html:not(.dark) .border-\[\#282828\],
+html:not(.dark) .border-\[\#2A2A2A\],
+html:not(.dark) .border-\[\#2a2a2f\],
+html:not(.dark) .border-\[\#2B2B2B\],
+html:not(.dark) .border-\[\#2b2b30\],
+html:not(.dark) .border-\[\#2C2C2C\],
+html:not(.dark) .border-\[\#2c2c30\],
+html:not(.dark) .border-\[\#2c2c32\],
+html:not(.dark) .border-\[\#2D2D2D\],
+html:not(.dark) .border-\[\#2E2E2E\],
+html:not(.dark) .border-\[\#2e2e33\],
+html:not(.dark) .border-\[\#2e2e35\],
+html:not(.dark) .border-\[\#30363D\],
+html:not(.dark) .border-\[\#333333\],
+html:not(.dark) .border-\[\#333338\],
+html:not(.dark) .border-\[\#33333a\],
+html:not(.dark) .border-\[\#383838\],
+html:not(.dark) .border-\[\#3A3A3A\],
+html:not(.dark) .border-\[\#404040\],
+html:not(.dark) .border-\[\#444444\],
+html:not(.dark) .border-neutral-700,
+html:not(.dark) .border-neutral-800,
+html:not(.dark) .border-gray-700,
+html:not(.dark) .border-gray-800,
+html.light .border-\[\#222222\],
+html.light .border-\[\#222226\],
+html.light .border-\[\#242424\],
+html.light .border-\[\#242429\],
+html.light .border-\[\#252525\],
+html.light .border-\[\#262626\],
+html.light .border-\[\#262629\],
+html.light .border-\[\#27272a\],
+html.light .border-\[\#282828\],
+html.light .border-\[\#2A2A2A\],
+html.light .border-\[\#2a2a2f\],
+html.light .border-\[\#2B2B2B\],
+html.light .border-\[\#2b2b30\],
+html.light .border-\[\#2C2C2C\],
+html.light .border-\[\#2c2c30\],
+html.light .border-\[\#2c2c32\],
+html.light .border-\[\#2D2D2D\],
+html.light .border-\[\#2E2E2E\],
+html.light .border-\[\#2e2e33\],
+html.light .border-\[\#2e2e35\],
+html.light .border-\[\#30363D\],
+html.light .border-\[\#333333\],
+html.light .border-\[\#333338\],
+html.light .border-\[\#33333a\],
+html.light .border-\[\#383838\],
+html.light .border-\[\#3A3A3A\],
+html.light .border-\[\#404040\],
+html.light .border-\[\#444444\],
+html.light .border-neutral-700,
+html.light .border-neutral-800,
+html.light .border-gray-700,
+html.light .border-gray-800 {
+  border-color: #E2E8F0 !important;
+}
+
+/* 4. Form Controls (Inputs, Selects & Textareas) */
+html:not(.dark) input:not([type="checkbox"]):not([type="radio"]):not(.pv-input),
+html:not(.dark) select:not(.pv-select),
+html:not(.dark) textarea:not(.pv-textarea),
+html.light input:not([type="checkbox"]):not([type="radio"]):not(.pv-input),
+html.light select:not(.pv-select),
+html.light textarea:not(.pv-textarea) {
+  background-color: #F8FAFC !important;
+  color: #0F172A !important;
+  border-color: #CBD5E1 !important;
+}
+
+html:not(.dark) input::placeholder,
+html:not(.dark) textarea::placeholder,
+html.light input::placeholder,
+html.light textarea::placeholder {
+  color: #94A3B8 !important;
+}
+
+/* 5. Text Contrast Enforcements for Light Surfaces */
+html:not(.dark) .text-white,
+html:not(.dark) .text-gray-100,
+html:not(.dark) .text-gray-200,
+html:not(.dark) .text-gray-300,
+html:not(.dark) .text-neutral-100,
+html:not(.dark) .text-neutral-200,
+html.light .text-white,
+html.light .text-gray-100,
+html.light .text-gray-200,
+html.light .text-gray-300,
+html.light .text-neutral-100,
+html.light .text-neutral-200 {
+  color: #0F172A !important;
+}
+
+html:not(.dark) .text-gray-400,
+html:not(.dark) .text-gray-500,
+html:not(.dark) .text-neutral-400,
+html:not(.dark) .text-neutral-500,
+html.light .text-gray-400,
+html.light .text-gray-500,
+html.light .text-neutral-400,
+html.light .text-neutral-500 {
+  color: #64748B !important;
+}
+
+/* Safeguard contrast for gold buttons and badge text */
+html:not(.dark) .bg-\[\#D4AF37\] .text-black,
+html:not(.dark) button.bg-\[\#D4AF37\],
+html:not(.dark) .bg-\[\#D4AF37\],
+html:not(.dark) .bg-emerald-500,
+html:not(.dark) .bg-red-500,
+html:not(.dark) .bg-blue-500,
+html.light .bg-\[\#D4AF37\] .text-black,
+html.light button.bg-\[\#D4AF37\],
+html.light .bg-\[\#D4AF37\],
+html.light .bg-emerald-500,
+html.light .bg-red-500,
+html.light .bg-blue-500 {
+  color: inherit;
+}
+
+html:not(.dark) .bg-\[\#D4AF37\] *,
+html.light .bg-\[\#D4AF37\] * {
+  color: #000000 !important;
+}
+
+/* ==========================================================================
+   DIRECTIVE 3: PRINT MEDIA ISOLATION FOR FULL A4 SALARY STATEMENT
+   ========================================================================== */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 0;
+  }
+
+  body {
+    background: #FFFFFF !important;
+    color: #1A202C !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* Hide entire application chrome, headers, modals, and buttons */
+  body * {
+    visibility: hidden !important;
+  }
+
+  /* Isolate salary slip & HRMS payslip print containers */
+  #salarySlipPrintContainer,
+  #salarySlipPrintContainer *,
+  #printable-payslip,
+  #printable-payslip * {
+    visibility: visible !important;
+  }
+
+  #salarySlipPrintContainer,
+  #printable-payslip {
+    position: fixed !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 210mm !important;
+    min-height: 297mm !important;
+    margin: 0 !important;
+    padding: 10mm !important;
+    box-sizing: border-box !important;
+    box-shadow: none !important;
+    background: #FFFFFF !important;
+    color: #1A202C !important;
+    overflow: visible !important;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
+    page-break-after: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  #salarySlipPrintContainer {
+    height: 297mm !important;
+    max-height: 297mm !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: space-between !important;
+  }
+}
+
+/* ==========================================================================
+   Salary Slip Container Font & Non-Clipping Styling
+   Prevents canvas baseline offsets and descender clipping across all engines
+   ========================================================================== */
+#salarySlipPrintContainer {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
+  box-sizing: border-box !important;
+  overflow: visible !important;
+}
+
+#salarySlipPrintContainer h1,
+#salarySlipPrintContainer h2,
+#salarySlipPrintContainer h3,
+#salarySlipPrintContainer p,
+#salarySlipPrintContainer span,
+#salarySlipPrintContainer strong,
+#salarySlipPrintContainer td,
+#salarySlipPrintContainer th {
+  overflow: visible !important;
+  text-overflow: clip !important;
+}
+
+/* ==========================================================================
+   Mobile & Responsive Table Scrolling Utilities
+   ========================================================================== */
+.responsive-table-container {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  width: 100%;
+}
+
+.responsive-table-container::-webkit-scrollbar {
+  height: 6px;
+}
+
+.responsive-table-container::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.responsive-table-container::-webkit-scrollbar-thumb {
+  background: rgba(150, 150, 150, 0.25);
+  border-radius: 9999px;
+}
+
+/* Ensure zero floating badge / Next.js dev overlay overlap in bottom corners */
+nextjs-portal,
+[data-nextjs-dev-tools-button],
+[data-nextjs-toast],
+#__next-build-watcher {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+
+
