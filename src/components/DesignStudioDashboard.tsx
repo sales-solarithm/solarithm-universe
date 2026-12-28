@@ -10,7 +10,7 @@ import {
   getDocs,
   serverTimestamp
 } from 'firebase/firestore';
-import { db } from '@/src/lib/firebase';
+import { auth, db } from '@/src/lib/firebase';
 import { sanitizeFirestorePayload } from '@/src/lib/firestoreSanitizer';
 import {
   COLLECTIONS,
@@ -23,6 +23,7 @@ import {
   formatNumericMetric,
   isDesignerRestrictedField,
   formatProjectSrNo,
+  generateProjectCode,
   resolveProjectDateDetails
 } from '@/src/config/schema';
 import {
@@ -36,6 +37,7 @@ import {
   getCompoundScopeBreakdown,
   formatScopeDisplay,
   normalizeScopeKey,
+  toCanonicalScopeKey,
   SCOPE_LABELS,
   MONTH_OPTIONS
 } from '@/src/lib/projectUtils';
@@ -59,7 +61,9 @@ import {
   ChevronLeft,
   ChevronRight,
   RotateCcw,
-  Send
+  Send,
+  Plus,
+  AlertTriangle
 } from 'lucide-react';
 
 export interface DesignStudioDashboardProps {
@@ -228,6 +232,31 @@ export default function DesignStudioDashboard({
   // Modals
   const [statusUpdatingId, setStatusUpdatingId] = useState<string | null>(null);
   const [detailsTarget, setDetailsTarget] = useState<any | null>(null);
+
+  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [addProjectForm, setAddProjectForm] = useState<{
+    clientKey: string;
+    projectName: string;
+    plantCapacity: string;
+    capacityUnit: 'KW' | 'MW';
+    scopeOfWork: string;
+    subService: string;
+    projectDate: string;
+    location: string;
+    designerEmail: string;
+  }>({
+    clientKey: '',
+    projectName: '',
+    plantCapacity: '',
+    capacityUnit: 'KW',
+    scopeOfWork: 'Pre-Design',
+    subService: 'Standard',
+    projectDate: new Date().toISOString().split('T')[0],
+    location: '',
+    designerEmail: ''
+  });
+  const [addProjectError, setAddProjectError] = useState('');
+  const [addProjectSubmitting, setAddProjectSubmitting] = useState(false);
 
   const [transferTarget, setTransferTarget] = useState<any | null>(null);
   const [transferDesignerEmail, setTransferDesignerEmail] = useState('');
@@ -658,6 +687,133 @@ export default function DesignStudioDashboard({
       .map((name) => ({ value: name, label: name }));
   }, [clients, allProjects]);
 
+  const approvedClients = useMemo(() => {
+    const map = new Map<string, any>();
+    clients.forEach((c) => {
+      const status = safeStringIdentifier(c.status).toLowerCase();
+      if (status && status !== 'approved' && status !== 'active') return;
+      const companyName = safeStringIdentifier(c.companyName || c.name);
+      if (!companyName) return;
+      const key = companyName.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, c);
+      }
+    });
+    return Array.from(map.values()).sort((a, b) =>
+      safeStringIdentifier(a.companyName || a.name).localeCompare(
+        safeStringIdentifier(b.companyName || b.name)
+      )
+    );
+  }, [clients]);
+
+  const approvedClientOptions: SearchableSelectOption[] = useMemo(() => {
+    return approvedClients.map((c) => {
+      const name = safeStringIdentifier(c.companyName || c.name);
+      return {
+        value: safeStringIdentifier(c.id) || name,
+        label: name,
+        subLabel: safeStringIdentifier(c.city || c.location) || undefined
+      };
+    });
+  }, [approvedClients]);
+
+  const selectedAddClient = useMemo(() => {
+    if (!addProjectForm.clientKey) return null;
+    return (
+      approvedClients.find(
+        (c) =>
+          safeStringIdentifier(c.id) === addProjectForm.clientKey ||
+          safeStringIdentifier(c.companyName || c.name) === addProjectForm.clientKey
+      ) || null
+    );
+  }, [approvedClients, addProjectForm.clientKey]);
+
+  const availableSubServices = useMemo(() => {
+    const targetNorm = normalizeScopeKey(formatScopeDisplay(addProjectForm.scopeOfWork));
+    const matchedScope = scopes.find(
+      (s) => normalizeScopeKey(formatScopeDisplay(s.name || s.scope)) === targetNorm
+    );
+    if (matchedScope && Array.isArray(matchedScope.subServices) && matchedScope.subServices.length > 0) {
+      const set = new Set<string>(['Standard']);
+      matchedScope.subServices.forEach((sub: any) => {
+        const clean = safeStringIdentifier(sub);
+        if (clean) set.add(clean);
+      });
+      return Array.from(set);
+    }
+    return DEFAULT_SUB_SERVICES;
+  }, [scopes, addProjectForm.scopeOfWork]);
+
+  const nextSequenceNumber = useMemo(() => {
+    let maxSeq = allProjects.length;
+    allProjects.forEach((p) => {
+      const candidates = [p.projectNumber, p.srNumber, p.srNo];
+      for (const cand of candidates) {
+        const str = safeStringIdentifier(cand);
+        if (!str) continue;
+        const tailMatch = str.match(/(\d+)$/);
+        if (tailMatch) {
+          const n = Number(tailMatch[1]);
+          if (Number.isFinite(n) && n > maxSeq && n < 100000) {
+            maxSeq = n;
+          }
+        }
+      }
+    });
+    return maxSeq + 1;
+  }, [allProjects]);
+
+  const previewProjectCode = useMemo(() => {
+    const clientName = safeStringIdentifier(
+      selectedAddClient?.companyName || selectedAddClient?.name || 'SOL'
+    );
+    return generateProjectCode(
+      clientName || 'SOL',
+      nextSequenceNumber,
+      addProjectForm.projectDate || new Date()
+    );
+  }, [selectedAddClient, nextSequenceNumber, addProjectForm.projectDate]);
+
+  // Real-time 4-field duplicate detection: Client + Project Name + Plant Capacity + Scope of Work
+  const matchedDuplicateProject = useMemo(() => {
+    if (!isAddModalOpen) return null;
+    const cName = safeStringIdentifier(
+      selectedAddClient?.companyName || selectedAddClient?.name
+    ).toLowerCase();
+    const cId = safeStringIdentifier(selectedAddClient?.id);
+    const pName = addProjectForm.projectName.trim().toLowerCase();
+    const capNum = Number(addProjectForm.plantCapacity);
+    const scopeNorm = normalizeScopeKey(formatScopeDisplay(addProjectForm.scopeOfWork));
+
+    if (!cName || !pName || !Number.isFinite(capNum) || capNum <= 0 || !scopeNorm) {
+      return null;
+    }
+
+    const inputKw = addProjectForm.capacityUnit === 'MW' ? capNum * 1000 : capNum;
+
+    return (
+      allProjects.find((p) => {
+        const exClientId = safeStringIdentifier(p.clientId);
+        const exClientName = safeStringIdentifier(p.clientName || p.client).toLowerCase();
+        const clientMatches =
+          (cId && exClientId && cId === exClientId) || (cName && exClientName === cName);
+        if (!clientMatches) return false;
+
+        const exProjName = safeStringIdentifier(p.projectName || p.name).toLowerCase();
+        if (!exProjName || exProjName !== pName) return false;
+
+        const exCapRaw = Number(p.plantCapacity ?? p.systemCapacity ?? p.capacity);
+        if (!Number.isFinite(exCapRaw)) return false;
+        const exUnit = String(p.capacityUnit || 'KW').toUpperCase() === 'MW' ? 'MW' : 'KW';
+        const exKw = exUnit === 'MW' ? exCapRaw * 1000 : exCapRaw;
+        if (Math.abs(exKw - inputKw) > 0.01) return false;
+
+        const exScopeNorm = normalizeScopeKey(formatScopeDisplay(p.scopeOfWork || p.scope));
+        return exScopeNorm === scopeNorm;
+      }) || null
+    );
+  }, [isAddModalOpen, selectedAddClient, addProjectForm, allProjects]);
+
   // Clean Designer Dropdown Options (NO raw email strings in labels or subLabels!)
   const designerSelectOptions: SearchableSelectOption[] = useMemo(() => {
     return designers.map((d) => ({
@@ -782,6 +938,139 @@ export default function DesignStudioDashboard({
   }, [myProjects, myActiveProjects, myCompletedProjects]);
 
   // Handlers
+  const openAddProjectModal = () => {
+    setAddProjectError('');
+    const matchedSelfDesigner = designers.find((d) => userEmailSet.has(d.email));
+    const defaultEmail = safeStringIdentifier(
+      matchedSelfDesigner?.email ||
+        lockedEmail ||
+        auth.currentUser?.email ||
+        primaryUserEmail
+    ).toLowerCase();
+
+    setAddProjectForm({
+      clientKey: '',
+      projectName: '',
+      plantCapacity: '',
+      capacityUnit: 'KW',
+      scopeOfWork: 'Pre-Design',
+      subService: 'Standard',
+      projectDate: new Date().toISOString().split('T')[0],
+      location: '',
+      designerEmail: defaultEmail
+    });
+    setIsAddModalOpen(true);
+  };
+
+  const submitNewProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAddProjectError('');
+
+    const clientName = safeStringIdentifier(
+      selectedAddClient?.companyName || selectedAddClient?.name
+    );
+    if (!clientName) {
+      setAddProjectError('Please select an approved client.');
+      return;
+    }
+
+    const trimmedProjectName = addProjectForm.projectName.trim();
+    if (!trimmedProjectName) {
+      setAddProjectError('Please enter a project name.');
+      return;
+    }
+
+    const parsedCapacity = Number(addProjectForm.plantCapacity);
+    if (!Number.isFinite(parsedCapacity) || parsedCapacity <= 0) {
+      setAddProjectError('Please enter a valid finite plant capacity greater than 0.');
+      return;
+    }
+
+    const canonicalScope = formatScopeDisplay(addProjectForm.scopeOfWork);
+    if (!canonicalScope) {
+      setAddProjectError('Please select a scope of work.');
+      return;
+    }
+
+    const selfEmail = safeStringIdentifier(
+      lockedEmail || auth.currentUser?.email || primaryUserEmail
+    ).toLowerCase();
+    const assignedEmail =
+      isOwner && addProjectForm.designerEmail.trim()
+        ? addProjectForm.designerEmail.trim().toLowerCase()
+        : selfEmail;
+
+    if (!assignedEmail || !assignedEmail.includes('@')) {
+      setAddProjectError('Active user session email is missing. Please sign in again.');
+      return;
+    }
+
+    setAddProjectSubmitting(true);
+    try {
+      const initialScopeKey = toCanonicalScopeKey(canonicalScope);
+      const projectDateStr =
+        addProjectForm.projectDate || new Date().toISOString().split('T')[0];
+      const designerDisplayName = resolveDesignerDisplay(assignedEmail, userName);
+      const createdByEmail = selfEmail || assignedEmail;
+      const cleanPayload = sanitizeFirestorePayload({
+        projectNumber: previewProjectCode,
+        srNumber: previewProjectCode,
+        srNo: previewProjectCode,
+        projectName: trimmedProjectName,
+        name: trimmedProjectName,
+        clientId: safeStringIdentifier(selectedAddClient?.id),
+        clientName,
+        scopeOfWork: canonicalScope,
+        scope: canonicalScope,
+        subService: safeStringIdentifier(addProjectForm.subService) || 'Standard',
+        plantCapacity: parsedCapacity,
+        systemCapacity: parsedCapacity,
+        capacity: parsedCapacity,
+        capacityUnit: addProjectForm.capacityUnit === 'MW' ? 'MW' : 'KW',
+        location:
+          addProjectForm.location.trim() ||
+          safeStringIdentifier(selectedAddClient?.city || selectedAddClient?.location),
+        projectDate: projectDateStr,
+        date: projectDateStr,
+        designerEmail: assignedEmail,
+        assignedDesigner: assignedEmail,
+        designerName: designerDisplayName,
+        assignedScopes: {
+          [initialScopeKey]: assignedEmail
+        },
+        status: CANONICAL_PROJECT_STATUS.ASSIGNED,
+        pricingCategory: safeStringIdentifier(selectedAddClient?.pricingCategory || 'T1'),
+        salesPersonEmail: safeStringIdentifier(selectedAddClient?.salesPersonEmail),
+        salesPersonName: safeStringIdentifier(
+          selectedAddClient?.salesPersonName || selectedAddClient?.salesPerson
+        ),
+        createdBy: createdByEmail,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+
+      await addDoc(collection(db, COLLECTIONS.PROJECTS), cleanPayload);
+
+      setIsAddModalOpen(false);
+      setSubTab('dashboard');
+      setProjectsTab(
+        isOwner && !userEmailSet.has(assignedEmail) ? 'all_projects' : 'assigned'
+      );
+      setCurrentPage(1);
+      showToast(
+        'success',
+        `Created project "${trimmedProjectName}" (${previewProjectCode}) for ${designerDisplayName}.`
+      );
+    } catch (err: any) {
+      console.error('[DesignStudio] Create project error:', err);
+      const msg = err?.message || 'Failed to create project in Firestore.';
+      setAddProjectError(msg);
+      showToast('error', msg);
+    } finally {
+      setAddProjectSubmitting(false);
+    }
+  };
+
   const handleStatusChange = async (project: any, newStatus: string) => {
     if (!project?.id || !newStatus) return;
     const canonical = normalizeProjectStatus(newStatus);
@@ -1267,8 +1556,8 @@ export default function DesignStudioDashboard({
               )}
             </div>
 
-            <div className="flex items-center gap-2 w-full lg:w-80">
-              <div className="relative flex-1">
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full lg:w-auto">
+              <div className="relative flex-1 lg:w-72">
                 <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
@@ -1298,6 +1587,14 @@ export default function DesignStudioDashboard({
                   <span>Reset</span>
                 </button>
               )}
+              <button
+                type="button"
+                onClick={openAddProjectModal}
+                className="px-3.5 py-2 rounded-xl bg-[#D4AF37] hover:bg-[#B5952F] text-black font-bold text-xs whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 shadow-xs transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Project</span>
+              </button>
             </div>
           </div>
 
@@ -2751,6 +3048,284 @@ export default function DesignStudioDashboard({
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {/* Modal: Add New Project (Available to ALL Design Studio Users) */}
+      {isAddModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Add New Project"
+        >
+          <form
+            onSubmit={submitNewProject}
+            className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] rounded-2xl shadow-2xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden"
+          >
+            {/* Pinned Header */}
+            <div className="px-5 py-4 border-b border-gray-200 dark:border-[#2E2E2E] flex items-center justify-between shrink-0">
+              <div>
+                <h3 className="text-sm font-bold text-gray-900 dark:text-white">
+                  Add New Project
+                </h3>
+                <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 flex items-center gap-2">
+                  <span>Auto SR. NO:</span>
+                  <span className="font-mono font-semibold text-[#b8921f] dark:text-[#D4AF37]">
+                    {previewProjectCode}
+                  </span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !addProjectSubmitting && setIsAddModalOpen(false)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-white cursor-pointer"
+                aria-label="Close Add New Project modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Scrollable Body */}
+            <div className="p-5 space-y-4 overflow-y-auto flex-1">
+              {addProjectError && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 font-medium">
+                  {addProjectError}
+                </div>
+              )}
+
+              {matchedDuplicateProject && (
+                <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/35 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div className="flex items-start gap-2.5 text-xs">
+                    <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-bold text-amber-800 dark:text-amber-300">
+                        Match Detected ({formatProjectSrNo(matchedDuplicateProject)})
+                      </div>
+                      <p className="text-[11px] text-amber-700/90 dark:text-amber-200/80 mt-0.5">
+                        A project with the same Client, Project Name, Capacity, and Scope already exists. You can upgrade that project instead of creating a duplicate.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = matchedDuplicateProject;
+                      setIsAddModalOpen(false);
+                      openUpgradeModal(target);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-[#D4AF37] hover:bg-[#B5952F] text-black font-bold text-xs whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1"
+                  >
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                    <span>Upgrade Project</span>
+                  </button>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5">
+                    Client <span className="text-rose-500">*</span>
+                  </label>
+                  <SearchableSelect
+                    options={approvedClientOptions}
+                    value={addProjectForm.clientKey}
+                    onChange={(val) => {
+                      const matched = approvedClients.find(
+                        (c) =>
+                          safeStringIdentifier(c.id) === val ||
+                          safeStringIdentifier(c.companyName || c.name) === val
+                      );
+                      setAddProjectForm((f) => ({
+                        ...f,
+                        clientKey: val,
+                        location:
+                          f.location ||
+                          safeStringIdentifier(matched?.city || matched?.location)
+                      }));
+                    }}
+                    placeholder="Select approved client..."
+                    searchPlaceholder="Search approved clients..."
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5">
+                    Project Name <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={addProjectForm.projectName}
+                    onChange={(e) =>
+                      setAddProjectForm((f) => ({ ...f, projectName: e.target.value }))
+                    }
+                    placeholder="e.g. Sunmax Textile Rooftop PV"
+                    className="w-full px-3 py-2 text-xs rounded-xl bg-gray-50 dark:bg-[#141414] border border-gray-200 dark:border-[#333333] text-gray-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5">
+                    Plant Capacity <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="number"
+                      step="any"
+                      min="0.01"
+                      required
+                      value={addProjectForm.plantCapacity}
+                      onChange={(e) =>
+                        setAddProjectForm((f) => ({ ...f, plantCapacity: e.target.value }))
+                      }
+                      placeholder="e.g. 150"
+                      className="flex-1 px-3 py-2 text-xs rounded-xl bg-gray-50 dark:bg-[#141414] border border-gray-200 dark:border-[#333333] text-gray-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                    />
+                    <div className="w-24">
+                      <SearchableSelect
+                        options={[
+                          { value: 'KW', label: 'kW' },
+                          { value: 'MW', label: 'MW' }
+                        ]}
+                        value={addProjectForm.capacityUnit}
+                        onChange={(val) =>
+                          setAddProjectForm((f) => ({
+                            ...f,
+                            capacityUnit: val === 'MW' ? 'MW' : 'KW'
+                          }))
+                        }
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5">
+                    Project Date <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={addProjectForm.projectDate}
+                    onChange={(e) =>
+                      setAddProjectForm((f) => ({ ...f, projectDate: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 text-xs rounded-xl bg-gray-50 dark:bg-[#141414] border border-gray-200 dark:border-[#333333] text-gray-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5">
+                    Scope of Work <span className="text-rose-500">*</span>
+                  </label>
+                  <SearchableSelect
+                    options={dynamicScopeOptions}
+                    value={addProjectForm.scopeOfWork}
+                    onChange={(val) => {
+                      const targetNorm = normalizeScopeKey(formatScopeDisplay(val));
+                      const matchedScope = scopes.find(
+                        (s) =>
+                          normalizeScopeKey(formatScopeDisplay(s.name || s.scope)) === targetNorm
+                      );
+                      const nextSubs =
+                        matchedScope &&
+                        Array.isArray(matchedScope.subServices) &&
+                        matchedScope.subServices.length > 0
+                          ? ['Standard', ...matchedScope.subServices]
+                          : DEFAULT_SUB_SERVICES;
+                      setAddProjectForm((f) => ({
+                        ...f,
+                        scopeOfWork: val,
+                        subService: nextSubs.includes(f.subService) ? f.subService : 'Standard'
+                      }));
+                    }}
+                    placeholder="Select scope..."
+                    searchPlaceholder="Search engineering scope..."
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5">
+                    Sub Service
+                  </label>
+                  <SearchableSelect
+                    options={availableSubServices.map((s) => ({ value: s, label: s }))}
+                    value={addProjectForm.subService}
+                    onChange={(val) =>
+                      setAddProjectForm((f) => ({ ...f, subService: val }))
+                    }
+                    placeholder="Select sub service..."
+                    searchPlaceholder="Search sub service..."
+                  />
+                </div>
+
+                <div className={isOwner ? '' : 'sm:col-span-2'}>
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5">
+                    Site Location
+                  </label>
+                  <input
+                    type="text"
+                    value={addProjectForm.location}
+                    onChange={(e) =>
+                      setAddProjectForm((f) => ({ ...f, location: e.target.value }))
+                    }
+                    placeholder="City / State (auto-filled from client if available)"
+                    className="w-full px-3 py-2 text-xs rounded-xl bg-gray-50 dark:bg-[#141414] border border-gray-200 dark:border-[#333333] text-gray-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                  />
+                </div>
+
+                {isOwner && (
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5">
+                      Assign Designer
+                    </label>
+                    <SearchableSelect
+                      options={designerSelectOptions}
+                      value={addProjectForm.designerEmail}
+                      onChange={(val) =>
+                        setAddProjectForm((f) => ({ ...f, designerEmail: val }))
+                      }
+                      placeholder="Select designer..."
+                      searchPlaceholder="Search designer name..."
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Pinned Footer */}
+            <div className="px-5 py-3.5 border-t border-gray-200 dark:border-[#2E2E2E] flex items-center justify-between gap-3 shrink-0 bg-gray-50/70 dark:bg-[#171717]">
+              <span className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
+                Assigned to:{' '}
+                <strong className="text-gray-800 dark:text-gray-200">
+                  {resolveDesignerDisplay(
+                    isOwner && addProjectForm.designerEmail
+                      ? addProjectForm.designerEmail
+                      : lockedEmail || auth.currentUser?.email || primaryUserEmail,
+                    userName
+                  )}
+                </strong>
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={addProjectSubmitting}
+                  onClick={() => setIsAddModalOpen(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-[#2A2A2A] cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={addProjectSubmitting}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-[#D4AF37] hover:bg-[#B5952F] text-black disabled:opacity-50 cursor-pointer"
+                >
+                  {addProjectSubmitting ? 'Creating...' : 'Create Project'}
+                </button>
+              </div>
+            </div>
+          </form>
         </div>
       )}
     </div>
