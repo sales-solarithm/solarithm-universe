@@ -1,6 +1,10 @@
 @import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=DM+Sans:wght@300;400;500;600;700&display=swap');
 @import "tailwindcss";
 
+@theme {
+  --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+}
+
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
@@ -40,6 +44,7 @@
 /* Root typography & scale enforcement */
 html {
   font-size: 15px;
+  font-family: var(--font-body);
 }
 
 /* Light / Dark Mode Surface & Text Enforcements (UIX-01) */
@@ -55,6 +60,16 @@ body {
   font-family: var(--font-body);
   font-size: 0.9375rem; /* ~14px-15px */
   line-height: 1.5;
+}
+
+html,
+body,
+button,
+input,
+select,
+textarea,
+table:not(.pv-table) {
+  font-family: var(--font-body);
 }
 
 /* Portal-wide table and input legibility scale-up */

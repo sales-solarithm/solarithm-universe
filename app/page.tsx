@@ -7,12 +7,8 @@ import {
   doc, 
   updateDoc, 
   deleteDoc, 
-  addDoc,
-  query,
-  orderBy,
-  limit
+  addDoc
 } from 'firebase/firestore';
-import { onAuthStateChanged } from 'firebase/auth';
 import { auth, db } from '@/src/lib/firebase';
 import { useOwnerAuth, OwnerProfile } from '@/src/context/OwnerAuthContext';
 import { useTheme } from '@/src/context/ThemeContext';
@@ -24,63 +20,33 @@ import {
   FolderKanban, 
   LayoutGrid, 
   FileText, 
-  Tags,
   Settings,
   Bell,
-  Search,
   X,
-  TrendingUp,
-  DollarSign,
-  Receipt,
-  Scale,
-  Award,
-  PieChart,
   Calendar,
   RotateCcw,
-  Filter,
-  LineChart,
-  Clock,
-  Trophy,
-  Star,
-  CreditCard,
+  Receipt,
   Banknote,
   LogOut,
   ShieldCheck,
   CheckSquare,
   Sun,
   Moon,
-  Trash2,
   AlertTriangle,
-  Crown,
-  Edit,
-  Coins,
   Layers,
   AppWindow,
   Compass,
   Menu
 } from 'lucide-react';
-import {
-  ResponsiveContainer,
-  AreaChart,
-  Area,
-  XAxis,
-  YAxis,
-  Tooltip,
-  CartesianGrid
-} from 'recharts';
 import { 
   COLLECTIONS, 
   PROJECT_FIELDS, 
-  CLIENT_FIELDS, 
-  CLIENT_STATUS, 
-  ProjectUpgradeRecord 
+  CLIENT_FIELDS
 } from '@/src/config/schema';
 import { 
   parseSafeDate, 
-  formatSafeDate, 
   getProjectDate,
   resolveProjectDate, 
-  formatCurrency, 
   toTitleCase, 
   getFirstName, 
   formatIndianName, 
@@ -91,32 +57,81 @@ import {
   calculateSlabCost,
   calculateCompoundPackagePrice,
   calculateSlabCommission,
-  SCOPE_LABELS, 
   MONTH_OPTIONS,
-  resolveProjectPaymentStatus,
   resolveEffectivePricingCategory,
   toCanonicalScopeKey,
   normalizeSubService,
-  evaluateSubscriptionCoverage,
-  getEmployeeNameEnhanced,
-  formatTwoPartName,
+  evaluateSubscriptionCoverage
 } from '@/src/lib/projectUtils';
-import BillingModule from '@/src/components/Billing';
-import CompanySettingsView from '@/src/components/CompanySettingsView';
-import SalaryStudio from '@/src/components/SalaryStudio';
-import WorkforceHub from '@/src/components/WorkforceHub/WorkforceHub';
-import CommercialHub from '@/src/components/CommercialHub/CommercialHub';
-import ProjectsDirectory from '@/src/components/ProjectsDirectory';
-import ApprovalsTab from '@/src/components/ApprovalsTab';
-import AppRegistryTab from '@/src/components/AppRegistryTab';
-import ClientsTab from '@/src/components/ClientsTab';
-import AppLauncherTab from '@/src/components/AppLauncherTab';
-import DesignStudioDashboard from '@/src/components/DesignStudioDashboard';
+import dynamic from 'next/dynamic';
 import BrandingIcon from '@/src/components/BrandingIcon';
+import ConsoleGlobalSearch from '@/src/components/ConsoleGlobalSearch';
+import OverviewDashboard from '@/src/components/OverviewDashboard';
 import { sanitizeFirestorePayload } from '@/src/lib/userService';
 import { useDataCache } from '@/src/components/DataCacheContext';
+import { useSharedInvoices } from '@/src/lib/useBillingState';
 import SearchableSelect from '@/src/components/SearchableSelect';
 import TabErrorBoundary from '@/src/components/TabErrorBoundary';
+
+function TabLoadingFallback() {
+  return (
+    <div className="flex items-center justify-center min-h-[320px] w-full text-sm text-gray-500 dark:text-gray-400">
+      <div className="flex items-center gap-3">
+        <span className="h-4 w-4 rounded-full border-2 border-[#D4AF37] border-t-transparent animate-spin" />
+        <span>Loading module...</span>
+      </div>
+    </div>
+  );
+}
+
+const BillingModule = dynamic(() => import('@/src/components/Billing'), {
+  ssr: false,
+  loading: () => <TabLoadingFallback />,
+});
+const CompanySettingsView = dynamic(() => import('@/src/components/CompanySettingsView'), {
+  ssr: false,
+  loading: () => <TabLoadingFallback />,
+});
+const SalaryStudio = dynamic(() => import('@/src/components/SalaryStudio'), {
+  ssr: false,
+  loading: () => <TabLoadingFallback />,
+});
+const WorkforceHub = dynamic(() => import('@/src/components/WorkforceHub/WorkforceHub'), {
+  ssr: false,
+  loading: () => <TabLoadingFallback />,
+});
+const CommercialHub = dynamic(() => import('@/src/components/CommercialHub/CommercialHub'), {
+  ssr: false,
+  loading: () => <TabLoadingFallback />,
+});
+const ProjectsDirectory = dynamic(() => import('@/src/components/ProjectsDirectory'), {
+  ssr: false,
+  loading: () => <TabLoadingFallback />,
+});
+const ApprovalsTab = dynamic(() => import('@/src/components/ApprovalsTab'), {
+  ssr: false,
+  loading: () => <TabLoadingFallback />,
+});
+const AppRegistryTab = dynamic(() => import('@/src/components/AppRegistryTab'), {
+  ssr: false,
+  loading: () => <TabLoadingFallback />,
+});
+const ClientsTab = dynamic(() => import('@/src/components/ClientsTab'), {
+  ssr: false,
+  loading: () => <TabLoadingFallback />,
+});
+const AppLauncherTab = dynamic(() => import('@/src/components/AppLauncherTab'), {
+  ssr: false,
+  loading: () => <TabLoadingFallback />,
+});
+const DesignStudioDashboard = dynamic(() => import('@/src/components/DesignStudioDashboard'), {
+  ssr: false,
+  loading: () => <TabLoadingFallback />,
+});
+const CommerceModule = dynamic(() => import('@/src/components/CommerceModule'), {
+  ssr: false,
+  loading: () => <TabLoadingFallback />,
+});
 
 export default function DashboardPage() {
   const { theme, toggleTheme } = useTheme();
@@ -125,52 +140,33 @@ export default function DashboardPage() {
     setCachedEmployees, 
     setCachedClients, 
     setCachedScopes,
-    setCachedApps 
+    setCachedApps,
+    setCachedProjects,
+    setCachedPricingRules,
+    setCachedCommissionRules,
+    setCachedProposals,
+    setCachedChangeRequests,
+    setCachedPasswordApprovals,
+    setCachedSalaryHistory,
+    setCachedOperationalExpenses,
+    setCachedOperationalIncomes,
+    invalidateCache
   } = useDataCache();
   const [activeTab, setActiveTab] = useState('Overview');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-  const [employeeTab, setEmployeeTab] = useState<'App Launcher' | 'Design Studio' | 'Performance & Payouts' | 'Engineering Guidelines'>('App Launcher');
+  const [employeeTab, setEmployeeTab] = useState<'App Launcher' | 'Design Studio' | 'Commerce' | 'Performance & Payouts' | 'Engineering Guidelines'>('App Launcher');
   const [isEmployeeSidebarCollapsed, setIsEmployeeSidebarCollapsed] = useState(false);
   const [mobileEmployeeSidebarOpen, setMobileEmployeeSidebarOpen] = useState(false);
   const [commercialHubInitialSubTab, setCommercialHubInitialSubTab] = useState<string>('client-pricing');
-  const [consoleSearch, setConsoleSearch] = useState('');
-  const [isConsoleSearchOpen, setIsConsoleSearchOpen] = useState(false);
   const [projectsQuickSearch, setProjectsQuickSearch] = useState<{ query: string; nonce: number } | null>(null);
   const [clientsQuickSearch, setClientsQuickSearch] = useState<{ query: string; nonce: number } | null>(null);
-  const consoleSearchRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    const handleOutsideClick = (event: MouseEvent) => {
-      if (consoleSearchRef.current && !consoleSearchRef.current.contains(event.target as Node)) {
-        setIsConsoleSearchOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleOutsideClick);
-    return () => document.removeEventListener('mousedown', handleOutsideClick);
-  }, []);
-
-  const handleNavigateToPricing = useCallback(() => {
-    setCommercialHubInitialSubTab('client-pricing');
-    setActiveTab('Commercial Hub');
-  }, []);
-
-  const handleNavigateToProposals = useCallback(() => {
-    setCommercialHubInitialSubTab('proposals');
-    setActiveTab('Commercial Hub');
-  }, []);
-
-  const handleNavigateToScopes = useCallback(() => {
-    setCommercialHubInitialSubTab('scopes');
-    setActiveTab('Commercial Hub');
-  }, []);
   const [projects, setProjects] = useState<any[]>([]);
   const [clients, setClients] = useState<any[]>([]);
   const [pricingRules, setPricingRules] = useState<any[]>([]);
   const [commissionRules, setCommissionRules] = useState<any[]>([]);
   const [users, setUsers] = useState<any[]>([]);
-  const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [proposals, setProposals] = useState<any[]>([]);
-  const [invoices, setInvoices] = useState<any[]>([]);
   const [salaryHistory, setSalaryHistory] = useState<any[]>([]);
   const [operationalExpenses, setOperationalExpenses] = useState<any[]>([]);
   const [operationalIncomes, setOperationalIncomes] = useState<any[]>([]);
@@ -190,6 +186,9 @@ export default function DashboardPage() {
     signOut: handleSignOut,
     expireSession
   } = useOwnerAuth();
+
+  // Single shared authoritative /invoices listener across Universe & Billing
+  const { invoices } = useSharedInvoices(authStatus === 'authorized' && portalMode === 'executive');
 
   // Collapsible Ribbon Sidebar State (w-64 vs w-16)
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(false);
@@ -212,7 +211,6 @@ export default function DashboardPage() {
   // Time-based filtering state
   const [selectedMonth, setSelectedMonth] = useState<string>('all');
   const [selectedYear, setSelectedYear] = useState<string>('all');
-  const [expensePeriod, setExpensePeriod] = useState<'monthly' | 'quarterly' | 'yearly' | 'all'>('monthly');
 
   // Modal states
   const [projectPendingDeletion, setProjectPendingDeletion] = useState<any>(null);
@@ -234,13 +232,16 @@ export default function DashboardPage() {
     setPricingRules([]);
     setCommissionRules([]);
     setUsers([]);
-    setAuditLogs([]);
     setProposals([]);
-    setInvoices([]);
     setSalaryHistory([]);
+    setOperationalExpenses([]);
+    setOperationalIncomes([]);
+    setChangeRequests([]);
+    setPasswordApprovals([]);
+    invalidateCache('all');
     setActiveTab('Overview');
     await handleSignOut();
-  }, [handleSignOut]);
+  }, [handleSignOut, invalidateCache]);
 
   // 15-minute inactivity auto-logout for verified owners
   useInactivityLogout({
@@ -254,12 +255,41 @@ export default function DashboardPage() {
     role: 'owner'
   };
 
+  const isExecutiveOwner = portalMode === 'executive';
+  const isDesignStaff = useMemo(() => {
+    if (isExecutiveOwner) return true;
+    const deptLower = String(executiveProfile?.department || '').toLowerCase();
+    const roleLower = String(executiveProfile?.role || executiveProfile?.assignedRole || '').toLowerCase();
+    const desigLower = String(executiveProfile?.designation || executiveProfile?.title || '').toLowerCase();
+    return (
+      deptLower.includes('design') ||
+      deptLower.includes('engineering') ||
+      roleLower.includes('designer') ||
+      desigLower.includes('designer')
+    );
+  }, [isExecutiveOwner, executiveProfile?.department, executiveProfile?.role, executiveProfile?.assignedRole, executiveProfile?.designation, executiveProfile?.title]);
+
+  const isSalesStaff = useMemo(() => {
+    if (isExecutiveOwner) return true;
+    const deptLower = String(executiveProfile?.department || '').toLowerCase();
+    const roleLower = String(executiveProfile?.role || executiveProfile?.assignedRole || '').toLowerCase();
+    const desigLower = String(executiveProfile?.designation || executiveProfile?.title || '').toLowerCase();
+    const combined = `${deptLower} ${roleLower} ${desigLower}`;
+    return (
+      combined.includes('sales') ||
+      combined.includes('commercial') ||
+      combined.includes('business development') ||
+      combined.includes('presales')
+    );
+  }, [isExecutiveOwner, executiveProfile?.department, executiveProfile?.role, executiveProfile?.assignedRole, executiveProfile?.designation, executiveProfile?.title]);
+
   useEffect(() => {
     if (authStatus !== 'authorized') return;
 
-    setIsLoadingProjects(true);
-    setIsLoadingClients(true);
-    setIsLoadingUsers(true);
+    const needsStudioData = isExecutiveOwner || isDesignStaff || isSalesStaff;
+    setIsLoadingProjects(needsStudioData);
+    setIsLoadingClients(needsStudioData);
+    setIsLoadingUsers(needsStudioData);
     const loadingSafetyTimer = setTimeout(() => {
       setIsLoadingProjects(false);
       setIsLoadingClients(false);
@@ -273,7 +303,6 @@ export default function DashboardPage() {
     let unsubscribeEmployees: (() => void) | undefined;
     let unsubscribeProposals: (() => void) | undefined;
     let unsubscribeCommissions: (() => void) | undefined;
-    let unsubscribeInvoices: (() => void) | undefined;
     let unsubscribeSalaryHistory: (() => void) | undefined;
     let unsubscribeSalarySlips: (() => void) | undefined;
     let unsubscribeExpenses: (() => void) | undefined;
@@ -285,238 +314,7 @@ export default function DashboardPage() {
     let unsubscribeApps: (() => void) | undefined;
 
     try {
-      unsubscribeInvoices = onSnapshot(collection(db, 'invoices'), (snapshot) => {
-        const fbInvoices = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-        setInvoices(fbInvoices);
-      }, (err) => {
-        console.warn("Firestore invoices listener error:", err);
-      });
-
-      unsubscribeProjects = onSnapshot(collection(db, COLLECTIONS.PROJECTS), (snapshot) => {
-        const projectsData = snapshot.docs.map(doc => {
-          const data = doc.data();
-          return {
-            id: doc.id,
-            projectName: data[PROJECT_FIELDS.PROJECT_NAME] || data.projectName || 'Untitled',
-            ...data
-          };
-        });
-        setProjects(projectsData);
-        setIsLoadingProjects(false);
-      }, (err) => {
-        console.warn("Firestore projects listener error:", err);
-        setIsLoadingProjects(false);
-      });
-
-      unsubscribeClients = onSnapshot(collection(db, COLLECTIONS.CLIENTS), (snapshot) => {
-        const clientsData = snapshot.docs.map(doc => {
-          const data = doc.data();
-          return {
-            id: doc.id,
-            companyName: data[CLIENT_FIELDS.COMPANY_NAME] || data.companyName || 'Unknown Company',
-            ...data
-          };
-        });
-        setClients(clientsData);
-        setCachedClients(clientsData as any);
-        setIsLoadingClients(false);
-      }, (err) => {
-        console.warn("Firestore clients listener error:", err);
-        setIsLoadingClients(false);
-      });
-
-      unsubscribePricing = onSnapshot(collection(db, COLLECTIONS.PRICING_RULES), (snapshot) => {
-        const pricingData = snapshot.docs.map(doc => ({
-          id: doc.id,
-          ...doc.data()
-        }));
-        setPricingRules(pricingData);
-      }, (err) => {
-        console.warn("Firestore pricing rules listener error:", err);
-      });
-
-      let employeesMap: Record<string, any> = {};
-      let usersMap: Record<string, any> = {};
-
-      const syncEmployeesAndUsers = () => {
-        const mergedList: any[] = [];
-        const matchedUserIds = new Set<string>();
-
-        const allUsers = Object.values(usersMap);
-        const allEmployees = Object.values(employeesMap);
-
-        const getRecordEmails = (rec: any): Set<string> => {
-          const set = new Set<string>();
-          [
-            rec?.email,
-            rec?.officialWorkEmail,
-            rec?.workEmail,
-            rec?.officialEmail,
-            rec?.personalEmail,
-            rec?.personalEmailAddress,
-            rec?.authEmail
-          ].forEach((e) => {
-            if (e && typeof e === 'string' && e.trim()) {
-              set.add(e.trim().toLowerCase());
-            }
-          });
-          return set;
-        };
-
-        // 1. Start from `/employees` as the authoritative HR/profile/salary/bank/KYC SSOT
-        allEmployees.forEach((emp) => {
-          const empUid = String(emp.authUid || emp.uid || '').trim();
-          const empCode = String(emp.employeeId || emp.empId || '').trim().toLowerCase();
-          const empEmails = getRecordEmails(emp);
-
-          // Find matching `/users` doc (auth-only metadata) by authUid/uid, employeeId, or email aliases
-          const matchingUser = allUsers.find((u) => {
-            const uUid = String(u.authUid || u.uid || u.id || '').trim();
-            if (empUid && uUid && empUid === uUid) return true;
-
-            const uCode = String(u.employeeId || u.empId || '').trim().toLowerCase();
-            if (empCode && uCode && empCode === uCode) return true;
-
-            const uEmails = getRecordEmails(u);
-            for (const e of empEmails) {
-              if (uEmails.has(e)) return true;
-            }
-            return false;
-          });
-
-          if (matchingUser) {
-            matchedUserIds.add(matchingUser.id);
-          }
-
-          // `/employees` fields ALWAYS take precedence over partial `/users` auth fields
-          const merged = {
-            ...(matchingUser || {}),
-            ...emp,
-            id: emp.id,
-            uid: emp.uid || emp.authUid || matchingUser?.uid || matchingUser?.authUid || undefined,
-            authUid: emp.authUid || emp.uid || matchingUser?.authUid || matchingUser?.uid || undefined
-          };
-          mergedList.push(merged);
-        });
-
-        // 2. Append any orphan `/users` docs that have no `/employees` counterpart (unless inactive)
-        allUsers.forEach((u) => {
-          if (matchedUserIds.has(u.id)) return;
-          const uStatus = String(u.status || '').toLowerCase().trim();
-          if (uStatus === 'inactive' || u.active === false) return;
-          mergedList.push(u);
-        });
-
-        setUsers(mergedList);
-        setCachedEmployees(mergedList as any);
-      };
-
-      unsubscribeEmployees = onSnapshot(collection(db, COLLECTIONS.EMPLOYEES), (snapshot) => {
-        employeesMap = {};
-        snapshot.docs.forEach(doc => {
-          employeesMap[doc.id] = { id: doc.id, ...doc.data() };
-        });
-        syncEmployeesAndUsers();
-        setIsLoadingUsers(false);
-      }, (err) => {
-        console.warn("Firestore employees listener error:", err);
-        setIsLoadingUsers(false);
-      });
-
-      unsubscribeUsers = onSnapshot(collection(db, COLLECTIONS.USERS), (snapshot) => {
-        usersMap = {};
-        snapshot.docs.forEach(doc => {
-          usersMap[doc.id] = { id: doc.id, ...doc.data() };
-        });
-        syncEmployeesAndUsers();
-        setIsLoadingUsers(false);
-      }, (err) => {
-        console.warn("Firestore users listener error:", err);
-        setIsLoadingUsers(false);
-      });
-
-      unsubscribeProposals = onSnapshot(collection(db, COLLECTIONS.PROPOSALS), (snapshot) => {
-        const proposalsData = snapshot.docs.map(doc => ({
-          id: doc.id,
-          ...doc.data()
-        }));
-        setProposals(proposalsData);
-      }, (err) => {
-        console.warn("Firestore proposals listener error:", err);
-      });
-
-      unsubscribeCommissions = onSnapshot(collection(db, 'commissionRules'), (snapshot) => {
-        const commissionsData = snapshot.docs.map(doc => ({
-          id: doc.id,
-          ...doc.data()
-        }));
-        setCommissionRules(commissionsData);
-      }, (err) => {
-        console.warn("Firestore commissions listener error:", err);
-      });
-
-      let slipsFromHistory: any[] = [];
-      let slipsFromSlips: any[] = [];
-      const syncSalaryRecords = () => {
-        const mergedMap = new Map<string, any>();
-        [...slipsFromHistory, ...slipsFromSlips].forEach((item) => {
-          const key = item.slipNo || item.id;
-          if (key) mergedMap.set(String(key), item);
-        });
-        setSalaryHistory(Array.from(mergedMap.values()));
-      };
-
-      unsubscribeSalaryHistory = onSnapshot(collection(db, 'salaryHistory'), (snapshot) => {
-        slipsFromHistory = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-        syncSalaryRecords();
-      }, (err) => {
-        console.warn("Firestore salaryHistory listener error:", err);
-      });
-
-      unsubscribeSalarySlips = onSnapshot(collection(db, 'salarySlips'), (snapshot) => {
-        slipsFromSlips = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-        syncSalaryRecords();
-      }, (err) => {
-        console.warn("Firestore salarySlips listener notice:", err);
-      });
-
-      // Solarithm Flow: Operational Expenses Outflows
-      unsubscribeExpenses = onSnapshot(collection(db, 'expenses'), (snapshot) => {
-        const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-        setOperationalExpenses(list);
-      }, (err) => console.warn("Firestore expenses listener notice:", err));
-
-      // Solarithm Flow: Direct Revenue Inflows
-      unsubscribeIncomes = onSnapshot(collection(db, 'incomes'), (snapshot) => {
-        const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-        setOperationalIncomes(list);
-      }, (err) => console.warn("Firestore incomes listener notice:", err));
-
-      // Approvals: Project Field Change Requests
-      unsubscribeChangeRequests = onSnapshot(collection(db, COLLECTIONS.CHANGE_REQUESTS), (snapshot) => {
-        const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-        setChangeRequests(list);
-      }, (err) => console.warn("Firestore changeRequests listener notice:", err));
-
-      // Approvals: App Launcher Password Reset Requests
-      unsubscribePasswordApprovals = onSnapshot(collection(db, COLLECTIONS.APPROVALS), (snapshot) => {
-        const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-        setPasswordApprovals(list);
-      }, (err) => console.warn("Firestore approvals listener notice:", err));
-
-      // In-Memory DataCache: Live Departments Sync
-      unsubscribeDepartments = onSnapshot(collection(db, COLLECTIONS.DEPARTMENTS), (snapshot) => {
-        const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as any;
-        setCachedDepartments(list);
-      }, (err) => console.warn("Firestore departments listener notice:", err));
-
-      // In-Memory DataCache: Live Scopes Sync
-      unsubscribeScopes = onSnapshot(collection(db, COLLECTIONS.SCOPES), (snapshot) => {
-        const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as any;
-        setCachedScopes(list);
-      }, (err) => console.warn("Firestore scopes listener notice:", err));
-
-      // In-Memory DataCache: Live Registered Apps Sync (safely normalized)
+      // 1. Registered Apps Sync (All authenticated users: Executive + Employees)
       unsubscribeApps = onSnapshot(collection(db, COLLECTIONS.APPS), (snapshot) => {
         const list = snapshot.docs.map((docSnap) => {
           const data: any = docSnap.data() || {};
@@ -554,13 +352,249 @@ export default function DashboardPage() {
         setCachedApps(list);
       }, (err) => console.warn("Firestore apps listener notice:", err));
 
+      // 2. Shared Design Studio & Executive collections (allowed by firestore.rules for isOwner() || isActiveEmployee())
+      if (needsStudioData) {
+        unsubscribeProjects = onSnapshot(collection(db, COLLECTIONS.PROJECTS), (snapshot) => {
+          const projectsData = snapshot.docs.map(doc => {
+            const data = doc.data();
+            return {
+              id: doc.id,
+              projectName: data[PROJECT_FIELDS.PROJECT_NAME] || data.projectName || 'Untitled',
+              ...data
+            };
+          });
+          setProjects(projectsData);
+          setCachedProjects(projectsData);
+          setIsLoadingProjects(false);
+        }, (err) => {
+          console.warn("Firestore projects listener error:", err);
+          setIsLoadingProjects(false);
+        });
+
+        unsubscribeClients = onSnapshot(collection(db, COLLECTIONS.CLIENTS), (snapshot) => {
+          const clientsData = snapshot.docs.map(doc => {
+            const data = doc.data();
+            return {
+              id: doc.id,
+              companyName: data[CLIENT_FIELDS.COMPANY_NAME] || data.companyName || 'Unknown Company',
+              ...data
+            };
+          });
+          setClients(clientsData);
+          setCachedClients(clientsData as any);
+          setIsLoadingClients(false);
+        }, (err) => {
+          console.warn("Firestore clients listener error:", err);
+          setIsLoadingClients(false);
+        });
+
+        unsubscribeChangeRequests = onSnapshot(collection(db, COLLECTIONS.CHANGE_REQUESTS), (snapshot) => {
+          const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+          setChangeRequests(list);
+          setCachedChangeRequests(list);
+        }, (err) => console.warn("Firestore changeRequests listener notice:", err));
+
+        unsubscribeScopes = onSnapshot(collection(db, COLLECTIONS.SCOPES), (snapshot) => {
+          const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as any;
+          setCachedScopes(list);
+        }, (err) => console.warn("Firestore scopes listener notice:", err));
+
+        let employeesMap: Record<string, any> = {};
+        let usersMap: Record<string, any> = {};
+
+        const syncEmployeesAndUsers = () => {
+          const mergedList: any[] = [];
+          const matchedUserIds = new Set<string>();
+
+          const allUsers = Object.values(usersMap);
+          const allEmployees = Object.values(employeesMap);
+
+          const getRecordEmails = (rec: any): Set<string> => {
+            const set = new Set<string>();
+            [
+              rec?.email,
+              rec?.officialWorkEmail,
+              rec?.workEmail,
+              rec?.officialEmail,
+              rec?.personalEmail,
+              rec?.personalEmailAddress,
+              rec?.authEmail
+            ].forEach((e) => {
+              if (e && typeof e === 'string' && e.trim()) {
+                set.add(e.trim().toLowerCase());
+              }
+            });
+            return set;
+          };
+
+          allEmployees.forEach((emp) => {
+            const empUid = String(emp.authUid || emp.uid || '').trim();
+            const empCode = String(emp.employeeId || emp.empId || '').trim().toLowerCase();
+            const empEmails = getRecordEmails(emp);
+
+            const matchingUser = allUsers.find((u) => {
+              const uUid = String(u.authUid || u.uid || u.id || '').trim();
+              if (empUid && uUid && empUid === uUid) return true;
+
+              const uCode = String(u.employeeId || u.empId || '').trim().toLowerCase();
+              if (empCode && uCode && empCode === uCode) return true;
+
+              const uEmails = getRecordEmails(u);
+              for (const e of empEmails) {
+                if (uEmails.has(e)) return true;
+              }
+              return false;
+            });
+
+            if (matchingUser) {
+              matchedUserIds.add(matchingUser.id);
+            }
+
+            const merged = {
+              ...(matchingUser || {}),
+              ...emp,
+              id: emp.id,
+              uid: emp.uid || emp.authUid || matchingUser?.uid || matchingUser?.authUid || undefined,
+              authUid: emp.authUid || emp.uid || matchingUser?.authUid || matchingUser?.uid || undefined
+            };
+            mergedList.push(merged);
+          });
+
+          allUsers.forEach((u) => {
+            if (matchedUserIds.has(u.id)) return;
+            const uStatus = String(u.status || '').toLowerCase().trim();
+            if (uStatus === 'inactive' || u.active === false) return;
+            mergedList.push(u);
+          });
+
+          setUsers(mergedList);
+          setCachedEmployees(mergedList as any);
+        };
+
+        unsubscribeEmployees = onSnapshot(collection(db, COLLECTIONS.EMPLOYEES), (snapshot) => {
+          employeesMap = {};
+          snapshot.docs.forEach(doc => {
+            employeesMap[doc.id] = { id: doc.id, ...doc.data() };
+          });
+          syncEmployeesAndUsers();
+          setIsLoadingUsers(false);
+        }, (err) => {
+          console.warn("Firestore employees listener error:", err);
+          setIsLoadingUsers(false);
+        });
+
+        // `/users` list is strictly owner-only in firestore.rules
+        if (isExecutiveOwner) {
+          unsubscribeUsers = onSnapshot(collection(db, COLLECTIONS.USERS), (snapshot) => {
+            usersMap = {};
+            snapshot.docs.forEach(doc => {
+              usersMap[doc.id] = { id: doc.id, ...doc.data() };
+            });
+            syncEmployeesAndUsers();
+            setIsLoadingUsers(false);
+          }, (err) => {
+            console.warn("Firestore users listener error:", err);
+            setIsLoadingUsers(false);
+          });
+        }
+      }
+
+      // 3. Shared Commercial (Pricing Rules & Proposals) for Executive & Sales Staff
+      if (isExecutiveOwner || isSalesStaff) {
+        unsubscribePricing = onSnapshot(collection(db, COLLECTIONS.PRICING_RULES), (snapshot) => {
+          const pricingData = snapshot.docs.map(doc => ({
+            id: doc.id,
+            ...doc.data()
+          }));
+          setPricingRules(pricingData);
+          setCachedPricingRules(pricingData);
+        }, (err) => {
+          console.warn("Firestore pricing rules listener error:", err);
+        });
+
+        unsubscribeProposals = onSnapshot(collection(db, COLLECTIONS.PROPOSALS), (snapshot) => {
+          const proposalsData = snapshot.docs.map(doc => ({
+            id: doc.id,
+            ...doc.data()
+          }));
+          setProposals(proposalsData);
+          setCachedProposals(proposalsData as any);
+        }, (err) => {
+          console.warn("Firestore proposals listener error:", err);
+        });
+      }
+
+      // 4. Executive-only Commercial Commission, Payroll, & Financial listeners (RBAC-gated)
+      if (isExecutiveOwner) {
+
+        unsubscribeCommissions = onSnapshot(collection(db, 'commissionRules'), (snapshot) => {
+          const commissionsData = snapshot.docs.map(doc => ({
+            id: doc.id,
+            ...doc.data()
+          }));
+          setCommissionRules(commissionsData);
+          setCachedCommissionRules(commissionsData);
+        }, (err) => {
+          console.warn("Firestore commissions listener error:", err);
+        });
+
+        let slipsFromHistory: any[] = [];
+        let slipsFromSlips: any[] = [];
+        const syncSalaryRecords = () => {
+          const mergedMap = new Map<string, any>();
+          [...slipsFromHistory, ...slipsFromSlips].forEach((item) => {
+            const key = item.slipNo || item.id;
+            if (key) mergedMap.set(String(key), item);
+          });
+          const mergedArr = Array.from(mergedMap.values());
+          setSalaryHistory(mergedArr);
+          setCachedSalaryHistory(mergedArr);
+        };
+
+        unsubscribeSalaryHistory = onSnapshot(collection(db, 'salaryHistory'), (snapshot) => {
+          slipsFromHistory = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+          syncSalaryRecords();
+        }, (err) => {
+          console.warn("Firestore salaryHistory listener error:", err);
+        });
+
+        unsubscribeSalarySlips = onSnapshot(collection(db, 'salarySlips'), (snapshot) => {
+          slipsFromSlips = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+          syncSalaryRecords();
+        }, (err) => {
+          console.warn("Firestore salarySlips listener notice:", err);
+        });
+
+        unsubscribeExpenses = onSnapshot(collection(db, 'expenses'), (snapshot) => {
+          const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+          setOperationalExpenses(list);
+          setCachedOperationalExpenses(list);
+        }, (err) => console.warn("Firestore expenses listener notice:", err));
+
+        unsubscribeIncomes = onSnapshot(collection(db, 'incomes'), (snapshot) => {
+          const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+          setOperationalIncomes(list);
+          setCachedOperationalIncomes(list);
+        }, (err) => console.warn("Firestore incomes listener notice:", err));
+
+        unsubscribePasswordApprovals = onSnapshot(collection(db, COLLECTIONS.APPROVALS), (snapshot) => {
+          const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+          setPasswordApprovals(list);
+          setCachedPasswordApprovals(list);
+        }, (err) => console.warn("Firestore approvals listener notice:", err));
+
+        unsubscribeDepartments = onSnapshot(collection(db, COLLECTIONS.DEPARTMENTS), (snapshot) => {
+          const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as any;
+          setCachedDepartments(list);
+        }, (err) => console.warn("Firestore departments listener notice:", err));
+      }
+
     } catch (err) {
       console.error("Firebase connection error:", err);
     }
 
     return () => {
       clearTimeout(loadingSafetyTimer);
-      if (unsubscribeInvoices) unsubscribeInvoices();
       if (unsubscribeProjects) unsubscribeProjects();
       if (unsubscribeClients) unsubscribeClients();
       if (unsubscribePricing) unsubscribePricing();
@@ -578,88 +612,127 @@ export default function DashboardPage() {
       if (unsubscribeScopes) unsubscribeScopes();
       if (unsubscribeApps) unsubscribeApps();
     };
-  }, [authStatus]);
+  }, [
+    authStatus,
+    isExecutiveOwner,
+    isDesignStaff,
+    isSalesStaff,
+    setCachedApps,
+    setCachedProjects,
+    setCachedClients,
+    setCachedChangeRequests,
+    setCachedScopes,
+    setCachedEmployees,
+    setCachedPricingRules,
+    setCachedProposals,
+    setCachedCommissionRules,
+    setCachedSalaryHistory,
+    setCachedOperationalExpenses,
+    setCachedOperationalIncomes,
+    setCachedPasswordApprovals,
+    setCachedDepartments
+  ]);
 
-  // DIRECTIVES 1 & 2: Guard auditLogs listener lifecycle with Firebase Auth state
-  useEffect(() => {
-    let unsubscribeAuditLogs: (() => void) | null = null;
-    let isMounted = true;
-
-    // 1. If auth is still loading, unauthorized, or db/auth unavailable, do not attach
-    if (authStatus !== 'authorized' || !db || !auth) {
-      setAuditLogs([]);
-      return;
+  const clientLookupMaps = useMemo(() => {
+    const byId = new Map<string, any>();
+    const byName = new Map<string, any>();
+    for (const c of clients || []) {
+      if (!c) continue;
+      if (c.id) byId.set(c.id, c);
+      if (c.companyName && !byName.has(c.companyName)) {
+        byName.set(c.companyName, c);
+      }
     }
-
-    const attachAuditListener = (user: any) => {
-      // Wait until auth.currentUser is fully resolved and non-null
-      if (!user || !isMounted || !db) return;
-
-      if (unsubscribeAuditLogs) {
-        unsubscribeAuditLogs();
-        unsubscribeAuditLogs = null;
-      }
-
-      try {
-        unsubscribeAuditLogs = onSnapshot(
-          query(collection(db, COLLECTIONS.AUDIT_LOGS), orderBy('timestamp', 'desc'), limit(200)),
-          (snapshot) => {
-            if (!isMounted) return;
-            const logsData = snapshot.docs.map((doc) => ({
-              id: doc.id,
-              ...doc.data()
-            }));
-            setAuditLogs(logsData);
-          },
-          (err: any) => {
-            // Directive 2: Graceful error handler for transient session reloads or permission initialization
-            if (process.env.NODE_ENV === 'development') {
-              console.warn('[AuditLogs] Non-fatal listener event handled:', err?.message || 'Permission pending');
-            }
-          }
-        );
-      } catch (err: any) {
-        console.warn('[AuditLogs] Handled listener attachment warning:', err?.message || err);
-      }
-    };
-
-    // If auth.currentUser is already resolved and present
-    if (auth.currentUser) {
-      attachAuditListener(auth.currentUser);
-    }
-
-    // Wait until auth.currentUser is fully resolved before creating the subscription
-    const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
-      if (user) {
-        attachAuditListener(user);
-      } else {
-        if (unsubscribeAuditLogs) {
-          unsubscribeAuditLogs();
-          unsubscribeAuditLogs = null;
-        }
-        if (isMounted) {
-          setAuditLogs([]);
-        }
-      }
-    });
-
-    // 3. Ensure proper cleanup: unsubscribe whenever component unmounts or user logs out
-    return () => {
-      isMounted = false;
-      unsubscribeAuth();
-      if (unsubscribeAuditLogs) {
-        unsubscribeAuditLogs();
-        unsubscribeAuditLogs = null;
-      }
-    };
-  }, [authStatus]);
+    return { byId, byName };
+  }, [clients]);
 
   const financialProjects = useMemo(() => {
     if (!projects || projects.length === 0) return [];
+    const { byId: clientById, byName: clientByName } = clientLookupMaps;
+
+    // Pre-index pricingRules by category|scopeKey and category|rawScope preserving original array order
+    const pricingByCatScope = new Map<string, Array<{ idx: number; rule: any; subService: string }>>();
+    for (let idx = 0; idx < pricingRules.length; idx++) {
+      const rule = pricingRules[idx];
+      const ruleCategory = String(rule.category || rule.tier || 'Standard').toLowerCase().trim();
+      const ruleScope = String(rule.scope || rule.scopeOfWork || '').toLowerCase().trim();
+      const ruleKey = toCanonicalScopeKey(rule.scope || rule.scopeOfWork || '');
+      const entry = { idx, rule, subService: normalizeSubService(rule.subService) };
+      const k1 = `${ruleCategory}|k:${ruleKey}`;
+      let arr1 = pricingByCatScope.get(k1);
+      if (!arr1) {
+        arr1 = [];
+        pricingByCatScope.set(k1, arr1);
+      }
+      arr1.push(entry);
+      const k2 = `${ruleCategory}|r:${ruleScope}`;
+      if (k2 !== k1) {
+        let arr2 = pricingByCatScope.get(k2);
+        if (!arr2) {
+          arr2 = [];
+          pricingByCatScope.set(k2, arr2);
+        }
+        arr2.push(entry);
+      }
+    }
+
+    // Pre-index commissionRules by role|scopeKey and role|rawScope preserving original array order
+    const commByRoleScope = new Map<string, Array<{ idx: number; rule: any; subService: string }>>();
+    for (let idx = 0; idx < commissionRules.length; idx++) {
+      const rule = commissionRules[idx];
+      const ruleRole = String(rule.role || '').toLowerCase().trim();
+      const rawRuleScope = String(rule.scope || '').toLowerCase().trim();
+      const ruleScopeKey = toCanonicalScopeKey(rule.scope || rule.scopeOfWork || rule.serviceName || '');
+      const entry = { idx, rule, subService: normalizeSubService(rule.subService) };
+      const c1 = `${ruleRole}|k:${ruleScopeKey}`;
+      let list1 = commByRoleScope.get(c1);
+      if (!list1) {
+        list1 = [];
+        commByRoleScope.set(c1, list1);
+      }
+      list1.push(entry);
+      const c2 = `${ruleRole}|r:${rawRuleScope}`;
+      if (c2 !== c1) {
+        let list2 = commByRoleScope.get(c2);
+        if (!list2) {
+          list2 = [];
+          commByRoleScope.set(c2, list2);
+        }
+        list2.push(entry);
+      }
+    }
+
+    const pickEarliest = (
+      a: Array<{ idx: number; rule: any; subService: string }> | undefined,
+      b: Array<{ idx: number; rule: any; subService: string }> | undefined,
+      predicate?: (entry: { idx: number; rule: any; subService: string }) => boolean
+    ) => {
+      let best: { idx: number; rule: any; subService: string } | undefined;
+      if (a) {
+        for (let i = 0; i < a.length; i++) {
+          const e = a[i];
+          if ((!predicate || predicate(e)) && (!best || e.idx < best.idx)) {
+            best = e;
+            if (!b) break;
+          }
+        }
+      }
+      if (b) {
+        for (let i = 0; i < b.length; i++) {
+          const e = b[i];
+          if ((!predicate || predicate(e)) && (!best || e.idx < best.idx)) {
+            best = e;
+            break;
+          }
+        }
+      }
+      return best?.rule;
+    };
+
     return projects.map((project) => {
-      const matchedClient = clients.find(
-        (c) => c.id === project.clientId || c.companyName === project.clientName
-      );
+      const matchedClient =
+        (project.clientId ? clientById.get(project.clientId) : undefined) ||
+        (project.clientName ? clientByName.get(project.clientName) : undefined);
       // Canonical Project Date Hierarchy (Directive 1)
       const pDate = resolveProjectDate(project) || getProjectDate(project) || new Date();
 
@@ -732,17 +805,10 @@ export default function DashboardPage() {
           calculatedCost = dynamicPackagePrice;
         } else {
           const targetKey = toCanonicalScopeKey(rawScopeOfWork);
-          const matchedRule = pricingRules.find(
-            (rule) => {
-              const ruleCategory = String(rule.category || rule.tier || 'Standard').toLowerCase().trim();
-              const ruleScope = String(rule.scope || rule.scopeOfWork || '').toLowerCase().trim();
-              const ruleKey = toCanonicalScopeKey(rule.scope || rule.scopeOfWork || '');
-              const ruleSubService = normalizeSubService(rule.subService);
-              
-              return (ruleCategory === activeCategory || ruleCategory === String(resolvedTier).toLowerCase().trim()) &&
-                (ruleKey === targetKey || ruleScope === scope) &&
-                (ruleSubService === subService || ruleSubService === 'standard');
-            }
+          const matchedRule = pickEarliest(
+            pricingByCatScope.get(`${activeCategory}|k:${targetKey}`),
+            pricingByCatScope.get(`${activeCategory}|r:${scope}`),
+            (e) => e.subService === subService || e.subService === 'standard'
           );
           if (matchedRule && Array.isArray(matchedRule.capacityRows) && matchedRule.capacityRows.length > 0) {
             const matchedRow = findMatchingCapacityRow(matchedRule.capacityRows, capacity);
@@ -796,29 +862,23 @@ export default function DashboardPage() {
         const projectScopeKey = toCanonicalScopeKey(scope || project.scopeOfWork || project.scope || "");
         const projectSubService = normalizeSubService(subService || project.subService);
 
+        const byKey = commByRoleScope.get(`${role}|k:${projectScopeKey}`);
+        const byRaw = commByRoleScope.get(`${role}|r:${scope}`);
+
         // Directive 3: Sub-Service Coalescing with Standard Fallback
-        let matchedRule = commissionRules.find(rule => {
-          const ruleRole = String(rule.role || "").toLowerCase().trim();
-          const ruleScopeKey = toCanonicalScopeKey(rule.scope || rule.scopeOfWork || rule.serviceName || "");
-          const ruleSubService = normalizeSubService(rule.subService);
-          return ruleRole === role && (ruleScopeKey === projectScopeKey || String(rule.scope || "").toLowerCase().trim() === scope) && (ruleSubService === projectSubService || ruleSubService === "standard");
-        });
+        let matchedRule = pickEarliest(
+          byKey,
+          byRaw,
+          (e) => e.subService === projectSubService || e.subService === "standard"
+        );
 
         if (!matchedRule) {
-          matchedRule = commissionRules.find(rule => {
-            const ruleRole = String(rule.role || "").toLowerCase().trim();
-            const ruleScopeKey = toCanonicalScopeKey(rule.scope || rule.scopeOfWork || rule.serviceName || "");
-            return ruleRole === role && (ruleScopeKey === projectScopeKey || String(rule.scope || "").toLowerCase().trim() === scope);
-          });
+          matchedRule = pickEarliest(byKey, byRaw);
         }
 
         // Secondary Fallback for CEI Layouts
         if (!matchedRule && projectScopeKey === "ceiLayouts") {
-          matchedRule = commissionRules.find(rule => {
-            const ruleRole = String(rule.role || "").toLowerCase().trim();
-            const ruleScopeKey = toCanonicalScopeKey(rule.scope || rule.scopeOfWork || "");
-            return ruleRole === role && ruleScopeKey === "ceiLayouts";
-          });
+          matchedRule = pickEarliest(commByRoleScope.get(`${role}|k:ceiLayouts`), undefined);
         }
 
         // Directive 4: Robust Capacity Slab Matching with Floor Fallbacks
@@ -907,7 +967,7 @@ export default function DashboardPage() {
         tier: resolvedTier,
       };
     });
-  }, [projects, clients, pricingRules, commissionRules]);
+  }, [projects, clientLookupMaps, pricingRules, commissionRules]);
 
   const handleUpdateProject = async (overrideData?: any) => {
     const targetProject = overrideData;
@@ -1154,6 +1214,7 @@ export default function DashboardPage() {
     { name: 'Salary Studio', icon: Banknote },
     { name: 'Projects', icon: FolderKanban },
     { name: 'Design Studio', icon: Layers },
+    { name: 'Commerce', icon: Briefcase },
     { name: 'App Launcher', icon: Compass },
     { name: 'Commercial Hub', icon: Layers },
     { name: 'Workforce Hub', icon: Users },
@@ -1162,160 +1223,38 @@ export default function DashboardPage() {
     { name: 'Approvals', icon: CheckSquare },
   ], []);
 
-  const consoleSearchResults = useMemo(() => {
-    const q = consoleSearch.trim().toLowerCase();
-    if (!q) return [];
+  const navTargets = useMemo(() => [...stats.map((s) => s.name), 'Settings'], [stats]);
 
-    const items: Array<{
-      id: string;
-      type: 'Module' | 'Project' | 'Client';
-      label: string;
-      subtitle: string;
-      onSelect: () => void;
-    }> = [];
+  const handleJumpProject = useCallback((query: string) => {
+    setProjectsQuickSearch({ query, nonce: Date.now() });
+    setActiveTab('Projects');
+  }, []);
 
-    const allNavTargets = [
-      ...stats.map((s) => s.name),
-      'Settings'
-    ];
-    allNavTargets.forEach((navName) => {
-      if (navName.toLowerCase().includes(q)) {
-        items.push({
-          id: `nav-${navName}`,
-          type: 'Module',
-          label: navName === 'Settings' ? 'Company Settings' : navName,
-          subtitle: 'Jump to workspace module',
-          onSelect: () => setActiveTab(navName)
-        });
+  const handleJumpClient = useCallback((query: string) => {
+    setClientsQuickSearch({ query, nonce: Date.now() });
+    setActiveTab('Clients');
+  }, []);
+
+  const handleNavigateToApprovals = useCallback(() => {
+    setActiveTab('Approvals');
+  }, []);
+
+  const employeeByEmailMap = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const u of users || []) {
+      const em = u?.email?.toLowerCase();
+      if (em && !map.has(em)) {
+        map.set(em, u);
       }
-    });
-
-    (projects || []).forEach((p) => {
-      const pName = String(p.projectName || p.name || '').trim();
-      const pNum = String(p.projectNumber || p.projectNo || '').trim();
-      const cName = String(p.clientName || '').trim();
-      if (
-        pName.toLowerCase().includes(q) ||
-        pNum.toLowerCase().includes(q) ||
-        cName.toLowerCase().includes(q)
-      ) {
-        items.push({
-          id: `proj-${p.id || pNum || pName}`,
-          type: 'Project',
-          label: pName || pNum || 'Untitled Project',
-          subtitle: [pNum, cName].filter(Boolean).join(' · ') || 'Project Directory',
-          onSelect: () => {
-            setProjectsQuickSearch({ query: pName || pNum, nonce: Date.now() });
-            setActiveTab('Projects');
-          }
-        });
-      }
-    });
-
-    (clients || []).forEach((c) => {
-      const cName = String(c.companyName || c.name || '').trim();
-      const contact = String(c.contactPerson || c.email || '').trim();
-      if (cName.toLowerCase().includes(q) || contact.toLowerCase().includes(q)) {
-        items.push({
-          id: `client-${c.id || cName}`,
-          type: 'Client',
-          label: cName || 'Unnamed Client',
-          subtitle: [c.pricingCategory || 'Standard', contact].filter(Boolean).join(' · '),
-          onSelect: () => {
-            setClientsQuickSearch({ query: cName, nonce: Date.now() });
-            setActiveTab('Clients');
-          }
-        });
-      }
-    });
-
-    return items.slice(0, 10);
-  }, [consoleSearch, stats, projects, clients]);
+    }
+    return map;
+  }, [users]);
 
   const getEmployeeName = useCallback((email: string | undefined | null) => {
     if (!email) return 'N/A';
-    const user = users.find(u => u.email?.toLowerCase() === email?.toLowerCase());
+    const user = employeeByEmailMap.get(email.toLowerCase());
     return user?.name || user?.displayName || email.split('@')[0];
-  }, [users]);
-
-  const getScopeDesignerSummary = useCallback((project: any): string => {
-    const assignedScopes = project?.assignedScopes;
-    if (assignedScopes && typeof assignedScopes === 'object' && Object.keys(assignedScopes).length > 0) {
-      const groupsByDesigner = new Map<string, string[]>();
-      Object.entries(assignedScopes).forEach(([scopeKey, email]) => {
-        if (!email) return;
-        const emailStr = String(email);
-        const scopeLabel = SCOPE_LABELS[scopeKey] || toTitleCase(scopeKey);
-        if (!groupsByDesigner.has(emailStr)) groupsByDesigner.set(emailStr, []);
-        groupsByDesigner.get(emailStr)!.push(scopeLabel);
-      });
-
-      if (groupsByDesigner.size > 0) {
-        return Array.from(groupsByDesigner.entries())
-          .map(([email, scopeLabels]) => `${scopeLabels.join(' & ')}: ${formatIndianName(getEmployeeName(email))}`)
-          .join(' | ');
-      }
-    }
-    return formatIndianName(getEmployeeName(project?.designerEmail));
-  }, [getEmployeeName]);
-
-  const getStatusBadge = (status: string) => {
-    const baseClasses = "w-32 flex items-center justify-center px-2 py-1 rounded text-xs font-medium border text-center";
-    switch(status?.toLowerCase()) {
-      case 'design_approved':
-      case 'approved':
-      case 'completed':
-      case 'finished':
-        return <div className={`${baseClasses} bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30`}>Approved</div>;
-      case 'in_progress':
-      case 'pending_design_approval':
-      case 'active':
-        return <div className={`${baseClasses} bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30`}>In Progress</div>;
-      case 'in_revision':
-        return <div className={`${baseClasses} bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/30`}>In Revision</div>;
-      case 'not_started':
-      case 'rejected':
-      case 'cancelled':
-        return <div className={`${baseClasses} bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/30`}>Not Started</div>;
-      default:
-        return <div className={`${baseClasses} bg-gray-100 dark:bg-gray-500/10 text-gray-700 dark:text-gray-400 border-gray-300 dark:border-gray-500/30`}>{status || 'Unknown'}</div>;
-    }
-  };
-
-  const getProjectPaymentStatus = useCallback((project: any): { status: 'pending' | 'sent' | 'partially_paid' | 'paid'; label: string } => {
-    return resolveProjectPaymentStatus(project, invoices);
-  }, [invoices]);
-
-  const getPaymentStatusBadge = (paymentInfo: { status: string; label: string }) => {
-    const baseClasses = "w-32 flex items-center justify-center px-2 py-1 rounded text-xs font-semibold text-center";
-    switch (paymentInfo.status) {
-      case 'paid':
-        return (
-          <div className={`${baseClasses} bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400`}>
-            {paymentInfo.label}
-          </div>
-        );
-      case 'partially_paid':
-        return (
-          <div className={`${baseClasses} bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400`}>
-            {paymentInfo.label}
-          </div>
-        );
-      case 'sent':
-        return (
-          <div className={`${baseClasses} bg-[#D4AF37]/15 border border-[#D4AF37]/50 text-[#D4AF37]`}>
-            {paymentInfo.label}
-          </div>
-        );
-      case 'pending':
-      default:
-        return (
-          <div className={`${baseClasses} bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400`}>
-            {paymentInfo.label}
-          </div>
-        );
-    }
-  };
+  }, [employeeByEmailMap]);
 
   const availableYears = useMemo(() => {
     const yearsSet = new Set<number>();
@@ -1328,7 +1267,10 @@ export default function DashboardPage() {
     return Array.from(yearsSet).sort((a, b) => b - a);
   }, [financialProjects]);
 
+  const isOverviewActive = activeTab === 'Overview' || activeTab === 'Dashboard';
+
   const filteredFinancialProjects = useMemo(() => {
+    if (!isOverviewActive) return [];
     return financialProjects.filter((project) => {
       if (selectedMonth === 'all' && selectedYear === 'all') {
         return true;
@@ -1345,7 +1287,7 @@ export default function DashboardPage() {
       }
       return true;
     });
-  }, [financialProjects, selectedMonth, selectedYear]);
+  }, [isOverviewActive, financialProjects, selectedMonth, selectedYear]);
 
   const selectedMonthShortName = useMemo(() => {
     if (selectedMonth === 'all') return 'SELECTED PERIOD';
@@ -1354,763 +1296,7 @@ export default function DashboardPage() {
     return monthNames[idx] || 'PERIOD';
   }, [selectedMonth]);
 
-  // Enterprise Financial Metrics Engine (Consolidated Projects + Solarithm Flow Treasury + Non-Commission Payroll Overheads)
-  const financialMetrics = useMemo(() => {
-    const now = new Date();
-    const currentMonth = now.getMonth();
-    const currentYear = now.getFullYear();
-    const currentQuarter = Math.floor(currentMonth / 3);
-    const targetYear = selectedYear !== 'all' ? Number(selectedYear) : currentYear;
-
-    let periodProjectRevenue = 0;
-    let periodProjectCommissions = 0;
-    let totalRevenueAllTime = 0;
-    let totalExpensesAllTime = 0;
-    let yearlyRevenue = 0;
-    let yearlyExpenses = 0;
-    let quarterlyExpenses = 0;
-
-    const clientRevenueMap: Record<string, { revenue: number; projectCount: number }> = {};
-
-    // 1. Project Invoiced Revenue & Commission Outflows from filteredFinancialProjects (strictly for selected time window)
-    filteredFinancialProjects.forEach((p) => {
-      const cost = safeNumber(p.calculatedCost ?? p.cost ?? p.amount ?? p.totalCost);
-      const desComm = safeNumber(p.designerCommission);
-      const salesComm = safeNumber(p.salesCommission);
-      const totalCommExp = safeNumber(p.totalCommissionExpense ?? (desComm + salesComm));
-
-      periodProjectRevenue += cost;
-      periodProjectCommissions += totalCommExp;
-
-      const clientName = p.clientName || p.matchedClient?.companyName || 'Unknown Client';
-      if (!clientRevenueMap[clientName]) {
-        clientRevenueMap[clientName] = { revenue: 0, projectCount: 0 };
-      }
-      clientRevenueMap[clientName].revenue += cost;
-      clientRevenueMap[clientName].projectCount += 1;
-    });
-
-    // 1b. Calculate All-Time & YTD Project Revenue & Commissions from all financialProjects
-    financialProjects.forEach((p) => {
-      const cost = safeNumber(p.calculatedCost ?? p.cost ?? p.amount ?? p.totalCost);
-      const desComm = safeNumber(p.designerCommission);
-      const salesComm = safeNumber(p.salesCommission);
-      const totalCommExp = safeNumber(p.totalCommissionExpense ?? (desComm + salesComm));
-
-      totalRevenueAllTime += cost;
-      totalExpensesAllTime += totalCommExp;
-
-      const d = getProjectDate(p);
-      const pYear = d ? d.getFullYear() : currentYear;
-      const pMonth = d ? d.getMonth() : currentMonth;
-      const pQuarter = d ? Math.floor(pMonth / 3) : currentQuarter;
-
-      const isTargetYear = selectedYear !== 'all' ? (pYear === targetYear) : (pYear === currentYear);
-      if (isTargetYear) {
-        yearlyRevenue += cost;
-        yearlyExpenses += totalCommExp;
-
-        if (pQuarter === currentQuarter) {
-          quarterlyExpenses += totalCommExp;
-        }
-      }
-    });
-
-    // 2. Solarithm Flow: Operational Expenses Outflows (/expenses)
-    // Exclude commission settlements / invoice payouts to prevent double-counting against project commissions
-    let periodOperationalExpenses = 0;
-    operationalExpenses.forEach((exp: any) => {
-      const cat = String(exp.category || exp.tag || exp.type || exp.expenseCategory || '').toLowerCase();
-      const desc = String(exp.title || exp.name || exp.description || exp.notes || exp.remark || exp.note || '').toLowerCase();
-      const isCommissionOrPayout = 
-        cat.includes('commission') ||
-        cat.includes('incentive') ||
-        cat.includes('invoice payout') ||
-        cat.includes('project payout') ||
-        desc.includes('commission') ||
-        desc.includes('incentive') ||
-        desc.includes('invoice payout') ||
-        desc.includes('designer commission') ||
-        desc.includes('sales commission');
-
-      if (isCommissionOrPayout) return; // Exclude duplicate commission settlements
-
-      const amount = Number(exp.amount) || Number(exp.total) || Number(exp.value) || 0;
-      if (amount <= 0) return;
-
-      totalExpensesAllTime += amount;
-
-      const d = parseSafeDate(exp.date || exp.expenseDate || exp.createdAt || exp.timestamp);
-      const expYear = d ? d.getFullYear() : currentYear;
-      const expMonth = d ? d.getMonth() : currentMonth;
-      const expQuarter = d ? Math.floor(expMonth / 3) : currentQuarter;
-
-      const matchesYear = selectedYear !== 'all' ? (expYear === targetYear) : (expYear === currentYear);
-      if (matchesYear) {
-        yearlyExpenses += amount;
-        if (expQuarter === currentQuarter) {
-          quarterlyExpenses += amount;
-        }
-      }
-
-      // Check if expense matches the selected time filter (selectedMonth and selectedYear)
-      let matchesPeriod = true;
-      if (selectedYear !== 'all' && expYear !== targetYear) matchesPeriod = false;
-      if (selectedMonth !== 'all' && expMonth !== Number(selectedMonth)) matchesPeriod = false;
-
-      if (matchesPeriod) {
-        periodOperationalExpenses += amount;
-      }
-    });
-
-    // 3. Solarithm Flow: Direct Revenue Inflows (/incomes)
-    // Filter out entries with linkedInvoiceId to prevent double-counting invoice settlements
-    let periodOperationalIncomes = 0;
-    operationalIncomes.forEach((inc: any) => {
-      if (inc.linkedInvoiceId || inc.invoiceId) return;
-
-      const amount = Number(inc.amount) || Number(inc.total) || Number(inc.value) || 0;
-      if (amount <= 0) return;
-
-      totalRevenueAllTime += amount;
-
-      const d = parseSafeDate(inc.date || inc.incomeDate || inc.createdAt || inc.timestamp);
-      const incYear = d ? d.getFullYear() : currentYear;
-      const incMonth = d ? d.getMonth() : currentMonth;
-
-      const matchesYear = selectedYear !== 'all' ? (incYear === targetYear) : (incYear === currentYear);
-      if (matchesYear) {
-        yearlyRevenue += amount;
-      }
-
-      let matchesPeriod = true;
-      if (selectedYear !== 'all' && incYear !== targetYear) matchesPeriod = false;
-      if (selectedMonth !== 'all' && incMonth !== Number(selectedMonth)) matchesPeriod = false;
-
-      if (matchesPeriod) {
-        periodOperationalIncomes += amount;
-      }
-    });
-
-    // 4. Payroll Overhead from Salary Slips (ONLY non-commission: Base Salary + Allowances + Bonuses, strictly excluding earnings.incentive)
-    let periodPayrollOverhead = 0;
-    salaryHistory.forEach((rec: any) => {
-      const basic = safeNumber(rec.basicPay ?? rec.earnings?.basic ?? rec.baseSalary ?? rec.basicSalary);
-      const allowances = safeNumber(rec.allowances ?? rec.earnings?.allowances ?? rec.earnings?.otherAllowance ?? rec.earnings?.othAllow ?? 0) +
-                         safeNumber(rec.earnings?.hra ?? 0) +
-                         safeNumber(rec.earnings?.conveyance ?? 0) +
-                         safeNumber(rec.earnings?.da ?? 0);
-      const bonus = safeNumber(rec.bonus ?? rec.earnings?.bonus ?? 0);
-      let nonCommissionPayroll = basic + allowances + bonus;
-
-      if (nonCommissionPayroll === 0 && (rec.gross || rec.grossEarnings || rec.grossSalary || rec.netPayable || rec.net)) {
-        const gross = safeNumber(rec.gross ?? rec.grossEarnings ?? rec.grossSalary ?? rec.netPayable ?? rec.net);
-        const comm = safeNumber(rec.earnings?.incentive ?? rec.commissions ?? rec.incentive ?? 0);
-        nonCommissionPayroll = Math.max(0, gross - comm);
-      }
-
-      if (nonCommissionPayroll <= 0) return;
-
-      totalExpensesAllTime += nonCommissionPayroll;
-
-      const d = parseSafeDate(rec.paymentDate || rec.date || rec.createdAt || rec.timestamp);
-      let recYear: number = d ? d.getFullYear() : currentYear;
-      let recMonth: number = d ? d.getMonth() : currentMonth;
-
-      if (rec.year && !isNaN(Number(rec.year))) {
-        recYear = Number(rec.year);
-      } else if (rec.fy || rec.financialYear) {
-        const fyStr = String(rec.fy || rec.financialYear);
-        const m = fyStr.match(/(\d{4})/);
-        if (m) recYear = parseInt(m[1], 10);
-      }
-
-      if (rec.month !== undefined && rec.month !== null) {
-        if (typeof rec.month === 'number') {
-          recMonth = rec.month;
-        } else if (typeof rec.month === 'string') {
-          const parsedM = parseInt(rec.month, 10);
-          if (!isNaN(parsedM)) {
-            recMonth = parsedM;
-          } else {
-            const monthNames = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
-            const idx = monthNames.indexOf(rec.month.toLowerCase().trim());
-            if (idx !== -1) recMonth = idx;
-          }
-        }
-      }
-
-      const recQuarter = Math.floor(recMonth / 3);
-      const matchesYear = selectedYear !== 'all' ? (recYear === targetYear) : (recYear === currentYear);
-      if (matchesYear) {
-        yearlyExpenses += nonCommissionPayroll;
-        if (recQuarter === currentQuarter) {
-          quarterlyExpenses += nonCommissionPayroll;
-        }
-      }
-
-      let matchesPeriod = true;
-      if (selectedYear !== 'all' && recYear !== targetYear) matchesPeriod = false;
-      if (selectedMonth !== 'all' && recMonth !== Number(selectedMonth)) matchesPeriod = false;
-
-      if (matchesPeriod) {
-        periodPayrollOverhead += nonCommissionPayroll;
-      }
-    });
-
-    // 5. Total Net Inflows, Outflows, and Net Profit
-    // Total Net Outflows strictly equal: Project Commissions + Base Fixed Payroll + General Operational Overheads
-    const periodRevenue = periodProjectRevenue + periodOperationalIncomes;
-    const periodExpenses = periodProjectCommissions + periodPayrollOverhead + periodOperationalExpenses;
-    const netProfitPeriod = periodRevenue - periodExpenses;
-
-    if (selectedYear === 'all') {
-      yearlyRevenue = totalRevenueAllTime;
-      yearlyExpenses = totalExpensesAllTime;
-    }
-
-    const netProfitYearly = yearlyRevenue - yearlyExpenses;
-
-    let topClient = { name: 'None', revenue: 0, projectCount: 0 };
-    Object.entries(clientRevenueMap).forEach(([name, data]) => {
-      if (data.revenue > topClient.revenue || (topClient.name === 'None' && data.projectCount > 0)) {
-        topClient = { name, ...data };
-      }
-    });
-
-    const projectCount = filteredFinancialProjects.length;
-    const avgCostPerProject = projectCount > 0 ? periodProjectRevenue / projectCount : 0;
-    const avgExpensePerProject = projectCount > 0 ? periodExpenses / projectCount : 0;
-    const totalApprovedClients = clients.filter(c => String(c.status).toLowerCase() === 'approved').length || clients.length;
-
-    return {
-      periodRevenue,
-      periodExpenses,
-      periodProjectRevenue,
-      periodProjectCommissions,
-      periodPayrollOverhead,
-      periodOperationalExpenses,
-      periodOperationalIncomes,
-      monthlyRevenue: periodRevenue, // Backwards-compatible alias for selected period
-      yearlyRevenue,
-      totalRevenueAllTime,
-      monthlyExpenses: periodExpenses, // Backwards-compatible alias for selected period
-      quarterlyExpenses,
-      yearlyExpenses,
-      totalExpensesAllTime,
-      netProfitPeriod,
-      netProfitYearly,
-      topClient,
-      totalProjectsCount: projectCount,
-      totalApprovedClients,
-      avgCostPerProject,
-      avgExpensePerProject,
-    };
-  }, [filteredFinancialProjects, financialProjects, operationalExpenses, operationalIncomes, clients, salaryHistory, selectedYear, selectedMonth]);
-
-  const currentMonthName = new Date().toLocaleString('default', { month: 'short' });
-  const currentYearNum = new Date().getFullYear();
-  const currentQuarterNum = Math.floor(new Date().getMonth() / 3) + 1;
-
-  const strictlyActiveMonth = useMemo(() => {
-    return selectedMonth !== 'all' ? Number(selectedMonth) : new Date().getMonth();
-  }, [selectedMonth]);
-
-  const strictlyActiveYear = useMemo(() => {
-    return selectedYear !== 'all' ? Number(selectedYear) : new Date().getFullYear();
-  }, [selectedYear]);
-
-  const strictlyActiveMonthName = useMemo(() => {
-    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    return monthNames[strictlyActiveMonth] || 'Active Month';
-  }, [strictlyActiveMonth]);
-
-  // Strictly compute expenses for the active month (project commissions + operational expenses + base payroll)
-  const strictlyActiveMonthExpenses = useMemo(() => {
-    const now = new Date();
-    const fallbackYear = now.getFullYear();
-    const fallbackMonth = now.getMonth();
-
-    let monthCommissions = 0;
-    (financialProjects || []).forEach((proj: any) => {
-      const d = parseSafeDate(getProjectDate(proj));
-      if (!d) return;
-      if (d.getFullYear() === strictlyActiveYear && d.getMonth() === strictlyActiveMonth) {
-        const desComm = safeNumber(proj.designerCommission);
-        const salesComm = safeNumber(proj.salesCommission);
-        monthCommissions += safeNumber(proj.totalCommissionExpense ?? (desComm + salesComm));
-      }
-    });
-
-    let monthOpExpenses = 0;
-    (operationalExpenses || []).forEach((exp: any) => {
-      const cat = String(exp.category || exp.tag || exp.type || exp.expenseCategory || '').toLowerCase();
-      const desc = String(exp.title || exp.name || exp.description || exp.notes || exp.remark || exp.note || '').toLowerCase();
-      const isCommissionOrPayout =
-        cat.includes('commission') ||
-        cat.includes('incentive') ||
-        cat.includes('invoice payout') ||
-        cat.includes('project payout') ||
-        desc.includes('commission') ||
-        desc.includes('incentive') ||
-        desc.includes('invoice payout') ||
-        desc.includes('designer commission') ||
-        desc.includes('sales commission');
-
-      if (isCommissionOrPayout) return;
-
-      const amount = safeNumber(exp.amount ?? exp.total ?? exp.value ?? exp.cost ?? 0);
-      if (amount <= 0) return;
-
-      const d = parseSafeDate(exp.date || exp.expenseDate || exp.createdAt || exp.timestamp);
-      const expYear = d ? d.getFullYear() : fallbackYear;
-      const expMonth = d ? d.getMonth() : fallbackMonth;
-      if (expYear === strictlyActiveYear && expMonth === strictlyActiveMonth) {
-        monthOpExpenses += amount;
-      }
-    });
-
-    let monthPayroll = 0;
-    (salaryHistory || []).forEach((rec: any) => {
-      const basic = safeNumber(rec.basicPay ?? rec.earnings?.basic ?? rec.baseSalary ?? rec.basicSalary);
-      const allowances = safeNumber(rec.allowances ?? rec.earnings?.allowances ?? rec.earnings?.otherAllowance ?? rec.earnings?.othAllow ?? 0) +
-                         safeNumber(rec.earnings?.hra ?? 0) +
-                         safeNumber(rec.earnings?.conveyance ?? 0) +
-                         safeNumber(rec.earnings?.da ?? 0);
-      const bonus = safeNumber(rec.bonus ?? rec.earnings?.bonus ?? 0);
-      let nonCommPayroll = basic + allowances + bonus;
-
-      if (nonCommPayroll === 0 && (rec.gross || rec.grossEarnings || rec.grossSalary || rec.netPayable || rec.net)) {
-        const gross = safeNumber(rec.gross ?? rec.grossEarnings ?? rec.grossSalary ?? rec.netPayable ?? rec.net);
-        const comm = safeNumber(rec.earnings?.incentive ?? rec.commissions ?? rec.incentive ?? 0);
-        nonCommPayroll = Math.max(0, gross - comm);
-      }
-
-      if (nonCommPayroll <= 0) return;
-
-      const d = parseSafeDate(rec.paymentDate || rec.date || rec.createdAt || rec.timestamp);
-      let rYear = d ? d.getFullYear() : strictlyActiveYear;
-      let rMonth = d ? d.getMonth() : strictlyActiveMonth;
-
-      if (rec.year && !isNaN(Number(rec.year))) {
-        rYear = Number(rec.year);
-      } else if (rec.fy || rec.financialYear) {
-        const fyStr = String(rec.fy || rec.financialYear);
-        const m = fyStr.match(/(\d{4})/);
-        if (m) rYear = parseInt(m[1], 10);
-      }
-
-      if (rec.month !== undefined && rec.month !== null) {
-        if (typeof rec.month === 'number') {
-          rMonth = rec.month;
-        } else if (typeof rec.month === 'string') {
-          const pm = parseInt(rec.month, 10);
-          if (!isNaN(pm)) {
-            rMonth = pm;
-          } else {
-            const mNames = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
-            const idx = mNames.indexOf(rec.month.toLowerCase().trim());
-            if (idx !== -1) rMonth = idx;
-          }
-        }
-      }
-
-      if (rYear === strictlyActiveYear && rMonth === strictlyActiveMonth) {
-        monthPayroll += nonCommPayroll;
-      }
-    });
-
-    return monthCommissions + monthOpExpenses + monthPayroll;
-  }, [financialProjects, operationalExpenses, salaryHistory, strictlyActiveYear, strictlyActiveMonth]);
-
-  const currentExpenseValue = useMemo(() => {
-    switch (expensePeriod) {
-      case 'monthly':
-        return { 
-          value: strictlyActiveMonthExpenses, 
-          label: `${strictlyActiveMonthName} Expenses` 
-        };
-      case 'quarterly':
-        return { 
-          value: financialMetrics.quarterlyExpenses > 0 ? financialMetrics.quarterlyExpenses : financialMetrics.periodExpenses, 
-          label: `Q${currentQuarterNum} Expenses` 
-        };
-      case 'yearly':
-        return { 
-          value: financialMetrics.yearlyExpenses, 
-          label: `${selectedYear !== 'all' ? selectedYear : currentYearNum} Expenses` 
-        };
-      case 'all':
-      default:
-        return { 
-          value: financialMetrics.totalExpensesAllTime, 
-          label: 'All-Time Expenses' 
-        };
-    }
-  }, [expensePeriod, strictlyActiveMonthExpenses, strictlyActiveMonthName, financialMetrics, currentQuarterNum, selectedYear, currentYearNum]);
-
-  const invoiceMetrics = useMemo(() => {
-    // 1. Invoices within selected period
-    const periodInvoices = invoices.filter((inv) => {
-      if (selectedMonth === 'all' && selectedYear === 'all') return true;
-      const d = parseSafeDate(inv.invDate || inv.date || inv.createdAt);
-      if (!d) return selectedMonth === 'all' && selectedYear === 'all';
-      if (selectedYear !== 'all' && d.getFullYear() !== Number(selectedYear)) return false;
-      if (selectedMonth !== 'all' && d.getMonth() !== Number(selectedMonth)) return false;
-      return true;
-    });
-
-    const unpaidPeriodInvoices = periodInvoices.filter(
-      (inv) => String(inv.status || '').toLowerCase().trim() !== 'paid'
-    );
-    const invoiceReceivables = unpaidPeriodInvoices.reduce((acc, inv) => {
-      const val = safeNumber(inv.totals?.payable ?? inv.payable ?? inv.total);
-      return acc + val;
-    }, 0);
-
-    // 2. Projects within selected period (filteredFinancialProjects)
-    let projectReceivables = 0;
-    let pendingProjectsCount = 0;
-
-    filteredFinancialProjects.forEach((proj) => {
-      const cost = safeNumber(proj.calculatedCost ?? proj.cost ?? proj.amount);
-      const paymentInfo = getProjectPaymentStatus(proj);
-
-      if (paymentInfo.status === 'paid') {
-        // paid
-      } else if (paymentInfo.status === 'partially_paid') {
-        projectReceivables += cost * 0.5;
-        pendingProjectsCount += 1;
-      } else {
-        projectReceivables += cost;
-        pendingProjectsCount += 1;
-      }
-    });
-
-    const outstandingReceivables = invoiceReceivables > 0 
-      ? invoiceReceivables 
-      : (projectReceivables > 0 ? projectReceivables : 0);
-
-    const outstandingCount = unpaidPeriodInvoices.length > 0 
-      ? unpaidPeriodInvoices.length 
-      : pendingProjectsCount;
-
-    return {
-      outstandingReceivables,
-      outstandingCount,
-      periodInvoicesCount: periodInvoices.length,
-      totalInvoicesCount: invoices.length
-    };
-  }, [invoices, filteredFinancialProjects, getProjectPaymentStatus, selectedMonth, selectedYear]);
-
-  const paymentPipelineMetrics = useMemo(() => {
-    let pending = 0;
-    let sent = 0;
-    let partiallyPaid = 0;
-    let paid = 0;
-
-    filteredFinancialProjects.forEach((proj) => {
-      const paymentInfo = getProjectPaymentStatus(proj);
-      if (paymentInfo.status === 'paid') {
-        paid += 1;
-      } else if (paymentInfo.status === 'partially_paid') {
-        partiallyPaid += 1;
-      } else if (paymentInfo.status === 'sent') {
-        sent += 1;
-      } else {
-        pending += 1;
-      }
-    });
-
-    return {
-      pending,
-      sent,
-      partiallyPaid,
-      paid,
-      total: filteredFinancialProjects.length
-    };
-  }, [filteredFinancialProjects, getProjectPaymentStatus]);
-
-  const revenueBreakdown = useMemo(() => {
-    let clearedRevenue = 0;
-    let unclearedRevenue = 0;
-    let paidCount = 0;
-    let pendingCount = 0;
-
-    if (invoices.length > 0) {
-      invoices.forEach((inv) => {
-        const amount = safeNumber(inv.totals?.payable ?? inv.payable ?? inv.total);
-        const status = String(inv.status || '').toLowerCase().trim();
-
-        if (status === 'paid') {
-          clearedRevenue += amount;
-          paidCount += 1;
-        } else {
-          unclearedRevenue += amount;
-          pendingCount += 1;
-        }
-      });
-    }
-
-    if (clearedRevenue === 0 && unclearedRevenue === 0 && financialProjects.length > 0) {
-      financialProjects.forEach((proj) => {
-        const cost = safeNumber(proj.calculatedCost ?? proj.cost ?? proj.amount);
-        const paymentInfo = getProjectPaymentStatus(proj);
-        if (paymentInfo.status === 'paid') {
-          clearedRevenue += cost;
-          paidCount += 1;
-        } else if (paymentInfo.status === 'partially_paid') {
-          clearedRevenue += cost * 0.5;
-          unclearedRevenue += cost * 0.5;
-          paidCount += 1;
-          pendingCount += 1;
-        } else {
-          unclearedRevenue += cost;
-          pendingCount += 1;
-        }
-      });
-    }
-
-    return {
-      clearedRevenue,
-      unclearedRevenue,
-      paidCount,
-      pendingCount,
-      totalRevenue: clearedRevenue + unclearedRevenue
-    };
-  }, [invoices, financialProjects, getProjectPaymentStatus]);
-
-  const monthlyChartData = useMemo(() => {
-    const currentYear = new Date().getFullYear();
-    const targetYear = selectedYear !== 'all' ? Number(selectedYear) : currentYear;
-
-    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const monthMap: Record<number, { revenue: number; expenses: number }> = {};
-    for (let i = 0; i < 12; i++) {
-      monthMap[i] = { revenue: 0, expenses: 0 };
-    }
-
-    // 1. Projects Revenue & Commissions
-    financialProjects.forEach((p) => {
-      const d = getProjectDate(p);
-      const projYear = d ? d.getFullYear() : currentYear;
-      const projMonth = d ? d.getMonth() : 0;
-
-      if (selectedYear === 'all' || projYear === targetYear) {
-        const cost = safeNumber(p.calculatedCost ?? p.cost ?? p.amount);
-        const exp = safeNumber(p.totalCommissionExpense ?? (safeNumber(p.designerCommission) + safeNumber(p.salesCommission)));
-
-        monthMap[projMonth].revenue += cost;
-        monthMap[projMonth].expenses += exp;
-      }
-    });
-
-    // 2. Solarithm Flow Operational Expenses (Deduplicating project commission settlements)
-    operationalExpenses.forEach((exp: any) => {
-      const cat = String(exp.category || exp.tag || exp.type || exp.expenseCategory || '').toLowerCase();
-      const desc = String(exp.title || exp.name || exp.description || exp.notes || exp.remark || exp.note || '').toLowerCase();
-      const isCommissionOrPayout = 
-        cat.includes('commission') ||
-        cat.includes('incentive') ||
-        cat.includes('invoice payout') ||
-        cat.includes('project payout') ||
-        desc.includes('commission') ||
-        desc.includes('incentive') ||
-        desc.includes('invoice payout') ||
-        desc.includes('designer commission') ||
-        desc.includes('sales commission');
-
-      if (isCommissionOrPayout) return;
-
-      const amount = Number(exp.amount) || Number(exp.total) || Number(exp.value) || 0;
-      if (amount <= 0) return;
-
-      const d = parseSafeDate(exp.date || exp.expenseDate || exp.createdAt || exp.timestamp);
-      const expYear = d ? d.getFullYear() : currentYear;
-      const expMonth = d ? d.getMonth() : 0;
-
-      if (selectedYear === 'all' || expYear === targetYear) {
-        monthMap[expMonth].expenses += amount;
-      }
-    });
-
-    // 3. Solarithm Flow Direct Operational Incomes (Excluding linked invoices)
-    operationalIncomes.forEach((inc: any) => {
-      if (inc.linkedInvoiceId || inc.invoiceId) return;
-      const amount = Number(inc.amount) || Number(inc.total) || Number(inc.value) || 0;
-      if (amount <= 0) return;
-
-      const d = parseSafeDate(inc.date || inc.incomeDate || inc.createdAt || inc.timestamp);
-      const incYear = d ? d.getFullYear() : currentYear;
-      const incMonth = d ? d.getMonth() : 0;
-
-      if (selectedYear === 'all' || incYear === targetYear) {
-        monthMap[incMonth].revenue += amount;
-      }
-    });
-
-    return monthNames.map((name, index) => ({
-      name,
-      revenue: monthMap[index].revenue,
-      expenses: monthMap[index].expenses
-    }));
-  }, [financialProjects, operationalExpenses, operationalIncomes, selectedYear]);
-
-  // Performance Rankings Engine: Last Month (Preceding Cycle N-1) vs All-Time
-  const performanceRankings = useMemo(() => {
-    const now = new Date();
-    const prevCycleDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    const lastCycleYear = prevCycleDate.getFullYear();
-    const lastCycleMonthIndex = prevCycleDate.getMonth();
-    const monthShortNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const lastCycleMonthName = monthShortNames[lastCycleMonthIndex];
-
-    // Client aggregations
-    const lastMonthClientMap: Record<string, { name: string; revenue: number; projectCount: number }> = {};
-    const allTimeClientMap: Record<string, { name: string; revenue: number; projectCount: number }> = {};
-
-    financialProjects.forEach((p) => {
-      const d = getProjectDate(p);
-      const projYear = d ? d.getFullYear() : now.getFullYear();
-      const projMonth = d ? d.getMonth() : 0;
-      const cost = safeNumber(p.calculatedCost ?? p.cost ?? p.amount);
-      const clientName = p.clientName || p.matchedClient?.companyName || 'Unknown Client';
-
-      // All-Time
-      if (!allTimeClientMap[clientName]) {
-        allTimeClientMap[clientName] = { name: clientName, revenue: 0, projectCount: 0 };
-      }
-      allTimeClientMap[clientName].revenue += cost;
-      allTimeClientMap[clientName].projectCount += 1;
-
-      // Last Month (Preceding Cycle N-1)
-      if (projYear === lastCycleYear && projMonth === lastCycleMonthIndex) {
-        if (!lastMonthClientMap[clientName]) {
-          lastMonthClientMap[clientName] = { name: clientName, revenue: 0, projectCount: 0 };
-        }
-        lastMonthClientMap[clientName].revenue += cost;
-        lastMonthClientMap[clientName].projectCount += 1;
-      }
-    });
-
-    let lastMonthTopClient = { name: 'None', revenue: 0, projectCount: 0 };
-    Object.values(lastMonthClientMap).forEach((item) => {
-      if (item.revenue > lastMonthTopClient.revenue || (lastMonthTopClient.name === 'None' && item.projectCount > 0)) {
-        lastMonthTopClient = item;
-      }
-    });
-
-    let allTimeStarClient = { name: 'None', revenue: 0, projectCount: 0 };
-    Object.values(allTimeClientMap).forEach((item) => {
-      if (item.revenue > allTimeStarClient.revenue || (allTimeStarClient.name === 'None' && item.projectCount > 0)) {
-        allTimeStarClient = item;
-      }
-    });
-
-    // Employee & Commission aggregations
-    const lastMonthPerformerMap: Record<string, { name: string; email: string; role: string; totalEarned: number; projectCount: number }> = {};
-    const allTimePerformerMap: Record<string, { name: string; email: string; role: string; totalEarned: number; projectCount: number }> = {};
-
-    const recordPerformerCommission = (
-      email: string | undefined | null,
-      amount: number,
-      isLastMonth: boolean,
-      role: string
-    ) => {
-      if (!email || amount <= 0) return;
-      const cleanEmail = email.trim().toLowerCase();
-      const empName = formatIndianName(getEmployeeName(email));
-
-      // All-Time
-      if (!allTimePerformerMap[cleanEmail]) {
-        allTimePerformerMap[cleanEmail] = {
-          name: empName,
-          email: cleanEmail,
-          role,
-          totalEarned: 0,
-          projectCount: 0
-        };
-      }
-      allTimePerformerMap[cleanEmail].totalEarned += amount;
-      allTimePerformerMap[cleanEmail].projectCount += 1;
-
-      // Last Month
-      if (isLastMonth) {
-        if (!lastMonthPerformerMap[cleanEmail]) {
-          lastMonthPerformerMap[cleanEmail] = {
-            name: empName,
-            email: cleanEmail,
-            role,
-            totalEarned: 0,
-            projectCount: 0
-          };
-        }
-        lastMonthPerformerMap[cleanEmail].totalEarned += amount;
-        lastMonthPerformerMap[cleanEmail].projectCount += 1;
-      }
-    };
-
-    financialProjects.forEach((p) => {
-      const d = getProjectDate(p);
-      const projYear = d ? d.getFullYear() : now.getFullYear();
-      const projMonth = d ? d.getMonth() : now.getMonth();
-      const isLastMonth = (projYear === lastCycleYear && projMonth === lastCycleMonthIndex);
-
-      const desComm = safeNumber(p.designerCommission);
-      const salesComm = safeNumber(p.salesCommission);
-      const designerEmail = p.designerEmail;
-      const salesPersonEmail = p.salesPersonEmail || p.matchedClient?.salesPersonEmail;
-
-      if (designerEmail && desComm > 0) {
-        recordPerformerCommission(designerEmail, desComm, isLastMonth, 'Designer');
-      }
-      if (salesPersonEmail && salesComm > 0) {
-        recordPerformerCommission(salesPersonEmail, salesComm, isLastMonth, 'Sales');
-      }
-    });
-
-    if (salaryHistory.length > 0) {
-      salaryHistory.forEach((rec: any) => {
-        const empEmail = rec.employeeEmail || rec.email || rec.employeeId;
-        const comm = safeNumber(rec.incentive ?? rec.commission);
-        if (empEmail && comm > 0) {
-          let recYear = now.getFullYear();
-          let recMonth = now.getMonth();
-          const d = parseSafeDate(rec.createdAt || rec.date || rec.generatedAt);
-          if (d) { recYear = d.getFullYear(); recMonth = d.getMonth(); }
-          if (rec.year) recYear = Number(rec.year);
-          if (rec.month !== undefined) {
-            if (typeof rec.month === 'number') recMonth = rec.month;
-            else if (typeof rec.month === 'string') {
-              const parsedM = parseInt(rec.month, 10);
-              if (!isNaN(parsedM)) recMonth = parsedM;
-              else {
-                const monthNames = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
-                const idx = monthNames.indexOf(rec.month.toLowerCase().trim());
-                if (idx !== -1) recMonth = idx;
-              }
-            }
-          }
-          const isLastMonth = (recYear === lastCycleYear && recMonth === lastCycleMonthIndex);
-          recordPerformerCommission(empEmail, comm, isLastMonth, rec.role || 'Consultant');
-        }
-      });
-    }
-
-    const rankedLastMonthPerformers = Object.values(lastMonthPerformerMap).sort((a, b) => b.totalEarned - a.totalEarned);
-    const rankedAllTimePerformers = Object.values(allTimePerformerMap).sort((a, b) => b.totalEarned - a.totalEarned);
-
-    return {
-      lastCycleMonthName,
-      lastCycleYear,
-      lastMonthTopClient,
-      allTimeStarClient,
-      lastMonthTopPerformer: rankedLastMonthPerformers[0] || null,
-      allTimeTopPerformer: rankedAllTimePerformers[0] || null
-    };
-  }, [financialProjects, salaryHistory, getEmployeeName]);
-
-    const renderTimeFilterControls = (idPrefix: string) => {
+  const renderTimeFilterControls = useCallback((idPrefix: string) => {
     const selectedMonthLabel = MONTH_OPTIONS.find(m => m.value === selectedMonth)?.label || "All Months";
     return (
       <div className="flex flex-wrap items-center gap-2">
@@ -2169,7 +1355,7 @@ export default function DashboardPage() {
         )}
       </div>
     );
-  };
+  }, [selectedMonth, selectedYear, availableYears]);
 
   if (authStatus === 'loading') {
     return (
@@ -2196,11 +1382,27 @@ export default function DashboardPage() {
       deptLower.includes('engineering') ||
       roleLower.includes('designer') ||
       desigLower.includes('designer');
+    const isSalesEmployee =
+      deptLower.includes('sales') ||
+      deptLower.includes('commercial') ||
+      deptLower.includes('business development') ||
+      deptLower.includes('presales') ||
+      roleLower.includes('sales') ||
+      roleLower.includes('commercial') ||
+      roleLower.includes('business development') ||
+      roleLower.includes('presales') ||
+      desigLower.includes('sales') ||
+      desigLower.includes('commercial') ||
+      desigLower.includes('business development') ||
+      desigLower.includes('presales');
 
     const employeeNavItems = [
       { name: 'App Launcher' as const, icon: Compass, isComingSoon: false },
       ...(isDesignEmployee
         ? [{ name: 'Design Studio' as const, icon: Layers, isComingSoon: false }]
+        : []),
+      ...(isSalesEmployee
+        ? [{ name: 'Commerce' as const, icon: Briefcase, isComingSoon: false }]
         : []),
       { name: 'Performance & Payouts' as const, icon: Banknote, isComingSoon: true },
       { name: 'Engineering Guidelines' as const, icon: FileText, isComingSoon: true },
@@ -2454,6 +1656,18 @@ export default function DashboardPage() {
                   ].filter((e): e is string => Boolean(e))}
                   userName={executiveProfile?.name}
                 />
+              ) : employeeTab === 'Commerce' && isSalesEmployee ? (
+                <TabErrorBoundary tabName="Commerce" resetKey="Commerce">
+                  <CommerceModule
+                    lockedEmail={executiveProfile?.email}
+                    currentUser={executiveProfile}
+                    clients={clients || []}
+                    projects={projects || []}
+                    users={users || []}
+                    proposals={proposals || []}
+                    pricingRules={pricingRules || []}
+                  />
+                </TabErrorBoundary>
               ) : (
                 <div className="flex flex-col items-center justify-center min-h-[460px] text-center p-8 bg-white dark:bg-[#1E1E1E] rounded-2xl border border-gray-200 dark:border-[#333333] shadow-sm max-w-xl mx-auto my-8">
                   <div className="w-16 h-16 rounded-2xl bg-[#D4AF37]/10 border border-[#D4AF37]/30 flex items-center justify-center text-[#D4AF37] mb-5 shadow-sm">
@@ -2515,79 +1729,14 @@ export default function DashboardPage() {
         </div>
 
         <div className="flex items-center space-x-2 sm:space-x-3">
-          <div ref={consoleSearchRef} className="hidden md:block relative w-64 lg:w-80 mr-2">
-            <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-              <Search className="h-4 w-4 text-gray-400" />
-            </div>
-            <input
-              type="text"
-              value={consoleSearch}
-              onChange={(e) => {
-                setConsoleSearch(e.target.value);
-                setIsConsoleSearchOpen(true);
-              }}
-              onFocus={() => setIsConsoleSearchOpen(true)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  setIsConsoleSearchOpen(false);
-                } else if (e.key === 'Enter' && consoleSearchResults.length > 0) {
-                  e.preventDefault();
-                  consoleSearchResults[0].onSelect();
-                  setConsoleSearch('');
-                  setIsConsoleSearchOpen(false);
-                }
-              }}
-              className="block w-full pl-9 pr-8 py-1.5 border border-gray-300 dark:border-[#333333] rounded-lg text-xs bg-gray-50 dark:bg-[#121212] text-gray-900 dark:text-gray-200 placeholder-gray-400 focus:outline-none focus:border-[#D4AF37] transition-colors"
-              placeholder="Search console..."
-              aria-label="Search modules, projects, and clients"
-            />
-            {consoleSearch && (
-              <button
-                type="button"
-                onClick={() => {
-                  setConsoleSearch('');
-                  setIsConsoleSearchOpen(false);
-                }}
-                className="absolute inset-y-0 right-0 pr-2.5 flex items-center text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 cursor-pointer"
-                aria-label="Clear console search"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
-            {isConsoleSearchOpen && consoleSearch.trim().length > 0 && (
-              <div className="absolute left-0 right-0 mt-1.5 bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] rounded-xl shadow-xl overflow-hidden z-50 max-h-80 overflow-y-auto">
-                {consoleSearchResults.length === 0 ? (
-                  <div className="px-3.5 py-3 text-xs text-gray-500 dark:text-gray-400">
-                    No matching modules, projects, or clients.
-                  </div>
-                ) : (
-                  <ul className="divide-y divide-gray-100 dark:divide-[#2A2A2A]">
-                    {consoleSearchResults.map((item) => (
-                      <li key={item.id}>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            item.onSelect();
-                            setConsoleSearch('');
-                            setIsConsoleSearchOpen(false);
-                          }}
-                          className="w-full px-3.5 py-2 text-left hover:bg-gray-50 dark:hover:bg-[#262626] flex items-center justify-between gap-2 transition-colors cursor-pointer"
-                        >
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-gray-900 dark:text-white truncate">{item.label}</p>
-                            <p className="text-[10px] text-gray-500 dark:text-gray-400 truncate">{item.subtitle}</p>
-                          </div>
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-gray-100 dark:bg-[#2C2C2C] text-gray-600 dark:text-gray-300 shrink-0">
-                            {item.type}
-                          </span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
-          </div>
+          <ConsoleGlobalSearch
+            navTargets={navTargets}
+            projects={projects}
+            clients={clients}
+            onSelectModule={setActiveTab}
+            onJumpProject={handleJumpProject}
+            onJumpClient={handleJumpClient}
+          />
           <button
             onClick={toggleTheme}
             className="p-1.5 rounded-lg text-gray-500 dark:text-gray-400 hover:text-[#D4AF37] hover:bg-gray-100 dark:hover:bg-[#252525] transition-colors cursor-pointer"
@@ -2817,611 +1966,23 @@ export default function DashboardPage() {
             }`}
           >
             {(activeTab === 'Overview' || activeTab === 'Dashboard') && (
-              <div className="w-full space-y-8">
-                <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-                  <div>
-                    <h2 className="text-xl font-bold mb-0.5 text-gray-900 dark:text-white">Master Overview</h2>
-                    <p className="text-xs text-gray-500 dark:text-gray-400">Financial health, cash flow projections, and project operations summary.</p>
-                  </div>
-                  {renderTimeFilterControls('dashboard-header')}
-                </div>
-
-                {/* Enterprise Financial KPI Cards Grid (UIX-01 Light/Dark Contrast Enforced) */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 gap-4">
-                  {/* 1. Projects & Clients */}
-                  <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-xl p-4 transition-all shadow-sm">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">Projects</span>
-                      <div className="p-2 rounded-lg bg-gray-100 dark:bg-[#121212] text-[#D4AF37]">
-                        <FolderKanban className="w-4 h-4" />
-                      </div>
-                    </div>
-                    <div className="mt-2">
-                      <div className="flex items-baseline space-x-2">
-                        <span className="text-2xl font-bold text-gray-900 dark:text-white">{financialMetrics.totalProjectsCount}</span>
-                        <span className="text-xs text-gray-500 dark:text-gray-400">Projects</span>
-                      </div>
-                      <div className="mt-2 text-xs text-gray-500 dark:text-gray-400 flex items-center justify-between border-t border-gray-100 dark:border-[#2A2A2A] pt-2">
-                        <span>Approved Clients:</span>
-                        <span className="font-semibold text-gray-800 dark:text-gray-200">{financialMetrics.totalApprovedClients}</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* 2. Monthly / Selected Period Revenue */}
-                  <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-xl p-4 transition-all shadow-sm">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
-                        {selectedMonth !== 'all' ? `${selectedMonthShortName} Revenue` : 'Selected Period Revenue'}
-                      </span>
-                      <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-                        <TrendingUp className="w-4 h-4" />
-                      </div>
-                    </div>
-                    <div className="mt-2">
-                      <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 font-mono">
-                        {formatCurrency(financialMetrics.periodRevenue)}
-                      </div>
-                      <div className="mt-2 text-xs text-gray-500 dark:text-gray-400 flex items-center justify-between border-t border-gray-100 dark:border-[#2A2A2A] pt-2">
-                        <span>Run Rate:</span>
-                        <span className="font-medium text-gray-700 dark:text-gray-300">{financialMetrics.periodRevenue > 0 ? 'Active' : 'No billings'}</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* 3. Yearly Revenue */}
-                  <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-xl p-4 transition-all shadow-sm">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
-                        {selectedYear !== 'all' ? `${selectedYear} YTD Revenue` : 'All-Time Revenue'}
-                      </span>
-                      <div className="p-2 rounded-lg bg-gray-100 dark:bg-[#121212] text-[#D4AF37]">
-                        <DollarSign className="w-4 h-4" />
-                      </div>
-                    </div>
-                    <div className="mt-2">
-                      <div className="text-2xl font-bold text-gray-900 dark:text-white font-mono">
-                        {formatCurrency(selectedYear !== 'all' ? financialMetrics.yearlyRevenue : financialMetrics.totalRevenueAllTime)}
-                      </div>
-                      <div className="mt-2 text-xs text-gray-500 dark:text-gray-400 flex items-center justify-between border-t border-gray-100 dark:border-[#2A2A2A] pt-2">
-                        <span>All-Time Total:</span>
-                        <span className="font-mono text-gray-700 dark:text-gray-300">{formatCurrency(financialMetrics.totalRevenueAllTime)}</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* 4. Total Expenses with Toggle (Strictly Active Month calculation for M) */}
-                  <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-xl p-4 transition-all shadow-sm">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">Total Expenses</span>
-                      <div className="p-2 rounded-lg bg-rose-500/10 text-rose-600 dark:text-rose-400">
-                        <Receipt className="w-4 h-4" />
-                      </div>
-                    </div>
-                    <div className="mt-2">
-                      <div className="text-2xl font-bold text-rose-600 dark:text-rose-400 font-mono">
-                        {formatCurrency(currentExpenseValue.value)}
-                      </div>
-                      <div className="mt-2 flex items-center space-x-1 border-t border-gray-100 dark:border-[#2A2A2A] pt-2">
-                        {(['monthly', 'quarterly', 'yearly', 'all'] as const).map((period) => (
-                          <button
-                            key={period}
-                            onClick={() => setExpensePeriod(period)}
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors uppercase cursor-pointer ${
-                              expensePeriod === period
-                                ? 'bg-[#D4AF37] text-black font-bold'
-                                : 'bg-gray-100 dark:bg-[#121212] text-gray-600 dark:text-gray-400 hover:text-black dark:hover:text-white'
-                            }`}
-                          >
-                            {period === 'monthly' ? 'M' : period === 'quarterly' ? 'Q' : period === 'yearly' ? 'Y' : 'All'}
-                          </button>
-                        ))}
-                        <span className="text-[10px] text-gray-500 ml-auto truncate pl-1 font-medium">{currentExpenseValue.label}</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* 5. Net Profit / Loss */}
-                  <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-xl p-4 transition-all shadow-sm">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
-                        {selectedMonth !== 'all' ? `Net Profit (${selectedMonthShortName})` : selectedYear !== 'all' ? `Net Profit (${selectedYear} YTD)` : 'Net Profit (All-Time)'}
-                      </span>
-                      <div className={`p-2 rounded-lg ${financialMetrics.netProfitPeriod >= 0 ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-rose-500/10 text-rose-600 dark:text-rose-400'}`}>
-                        <Scale className="w-4 h-4" />
-                      </div>
-                    </div>
-                    <div className="mt-2">
-                      <div className={`text-2xl font-bold font-mono ${financialMetrics.netProfitPeriod >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                        {formatCurrency(financialMetrics.netProfitPeriod)}
-                      </div>
-                      <div className="mt-2 text-xs text-gray-500 dark:text-gray-400 flex items-center justify-between border-t border-gray-100 dark:border-[#2A2A2A] pt-2">
-                        <span>Status:</span>
-                        <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
-                          financialMetrics.netProfitPeriod >= 0 
-                            ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20' 
-                            : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
-                        }`}>
-                          {financialMetrics.netProfitPeriod >= 0 ? 'Profitable' : 'Net Loss'}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* 6. Pending Approvals KPI Card */}
-                  <div 
-                    onClick={() => setActiveTab('Approvals')}
-                    className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37] rounded-xl p-4 transition-all shadow-sm cursor-pointer group"
-                    title="Click to view Approvals queue"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 group-hover:text-[#D4AF37] transition-colors">
-                        Pending Approvals
-                      </span>
-                      <div className="p-2 rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400 group-hover:scale-105 transition-transform">
-                        <CheckSquare className="w-4 h-4" />
-                      </div>
-                    </div>
-                    <div className="mt-2">
-                      <div className="flex items-baseline space-x-2">
-                        <span className="text-2xl font-bold text-gray-900 dark:text-white font-mono">
-                          {pendingApprovalsCount}
-                        </span>
-                        <span className="text-xs text-gray-500 dark:text-gray-400">Items Queued</span>
-                      </div>
-                      <div className="mt-2 text-xs text-gray-500 dark:text-gray-400 flex items-center justify-between border-t border-gray-100 dark:border-[#2A2A2A] pt-2">
-                        <span>Action Required:</span>
-                        <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
-                          pendingApprovalsCount > 0 
-                            ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20' 
-                            : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
-                        }`}>
-                          {pendingApprovalsCount > 0 ? 'Review Pending' : 'All Clear'}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* 6. Payment Pipeline */}
-                  <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-xl p-4 transition-all shadow-sm flex flex-col justify-between">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">Payment Pipeline</span>
-                      <div className="p-2 rounded-lg bg-gray-100 dark:bg-[#121212] text-[#D4AF37]">
-                        <CreditCard className="w-4 h-4" />
-                      </div>
-                    </div>
-                    <div className="mt-2">
-                      <div className="grid grid-cols-2 gap-1.5">
-                        <div className="bg-gray-50 dark:bg-[#141414] border border-rose-500/30 rounded-lg px-2 py-1 flex items-center justify-between">
-                          <span className="text-[10px] font-medium text-rose-600 dark:text-rose-400">Pending</span>
-                          <span className="text-xs font-bold text-gray-900 dark:text-white font-mono">{paymentPipelineMetrics.pending}</span>
-                        </div>
-                        <div className="bg-gray-50 dark:bg-[#141414] border border-amber-500/30 rounded-lg px-2 py-1 flex items-center justify-between">
-                          <span className="text-[10px] font-medium text-amber-600 dark:text-amber-400">Sent</span>
-                          <span className="text-xs font-bold text-gray-900 dark:text-white font-mono">{paymentPipelineMetrics.sent}</span>
-                        </div>
-                        <div className="bg-gray-50 dark:bg-[#141414] border border-amber-500/30 rounded-lg px-2 py-1 flex items-center justify-between">
-                          <span className="text-[10px] font-medium text-amber-600 dark:text-amber-400">Partial</span>
-                          <span className="text-xs font-bold text-gray-900 dark:text-white font-mono">{paymentPipelineMetrics.partiallyPaid}</span>
-                        </div>
-                        <div className="bg-gray-50 dark:bg-[#141414] border border-[#D4AF37]/40 rounded-lg px-2 py-1 flex items-center justify-between">
-                          <span className="text-[10px] font-medium text-[#D4AF37]">Paid</span>
-                          <span className="text-xs font-bold text-gray-900 dark:text-white font-mono">{paymentPipelineMetrics.paid}</span>
-                        </div>
-                      </div>
-                      <div className="mt-2 text-xs text-gray-500 dark:text-gray-400 flex items-center justify-between border-t border-gray-100 dark:border-[#2A2A2A] pt-2">
-                        <span>Total Projects:</span>
-                        <span className="font-mono text-gray-800 dark:text-gray-200 font-semibold">{paymentPipelineMetrics.total} Total</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* 7. Avg Cost per Project */}
-                  <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-xl p-4 transition-all shadow-sm">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">Avg Cost / Project</span>
-                      <div className="p-2 rounded-lg bg-gray-100 dark:bg-[#121212] text-[#D4AF37]">
-                        <PieChart className="w-4 h-4" />
-                      </div>
-                    </div>
-                    <div className="mt-2">
-                      <div className="text-2xl font-bold text-gray-900 dark:text-white font-mono">
-                        {formatCurrency(financialMetrics.avgCostPerProject)}
-                      </div>
-                      <div className="mt-2 text-xs text-gray-500 dark:text-gray-400 flex items-center justify-between border-t border-gray-100 dark:border-[#2A2A2A] pt-2">
-                        <span>Across Projects:</span>
-                        <span className="font-mono text-gray-700 dark:text-gray-300">{financialMetrics.totalProjectsCount} Total</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* 8. Outstanding Receivables */}
-                  <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-xl p-4 transition-all shadow-sm">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">Outstanding Receivables</span>
-                      <div className="p-2 rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400">
-                        <Clock className="w-4 h-4" />
-                      </div>
-                    </div>
-                    <div className="mt-2">
-                      <div className="text-2xl font-bold text-amber-600 dark:text-amber-400 font-mono">
-                        {formatCurrency(invoiceMetrics.outstandingReceivables)}
-                      </div>
-                      <div className="mt-2 text-xs text-gray-500 dark:text-gray-400 flex items-center justify-between border-t border-gray-100 dark:border-[#2A2A2A] pt-2">
-                        <span>Pending Receivables:</span>
-                        <span className="font-semibold text-amber-600 dark:text-amber-400">{invoiceMetrics.outstandingCount} Unpaid</span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Master Analytics Grid */}
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mt-6">
-                  {/* Panel 1: Cash Flow Projection */}
-                  <div className="bg-white dark:bg-[#1E1E1E] rounded-xl p-5 border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/40 transition-all lg:col-span-2 flex flex-col justify-between shadow-sm">
-                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
-                      <div>
-                        <div className="flex items-center space-x-2">
-                          <LineChart className="w-4 h-4 text-[#D4AF37]" />
-                          <h3 className="text-base font-semibold text-gray-900 dark:text-white">Cash Flow Projection</h3>
-                        </div>
-                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">12-Month Revenue & Commission Expense Comparison</p>
-                      </div>
-                      <div className="flex items-center space-x-4 text-xs font-mono">
-                        <div className="flex items-center space-x-1.5">
-                          <span className="w-3 h-3 rounded-sm bg-[#D4AF37] inline-block shadow-sm"></span>
-                          <span className="text-gray-600 dark:text-gray-300">Revenue</span>
-                        </div>
-                        <div className="flex items-center space-x-1.5">
-                          <span className="w-3 h-3 rounded-sm bg-[#E57373] inline-block shadow-sm"></span>
-                          <span className="text-gray-600 dark:text-gray-300">Expenses</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="w-full h-72 min-h-[288px] min-w-0 pt-2">
-                      <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={260}>
-                        <AreaChart data={monthlyChartData} margin={{ top: 10, right: 10, left: -15, bottom: 0 }}>
-                          <defs>
-                            <linearGradient id="colorRevenue" x1="0" y1="0" x2="0" y2="1">
-                              <stop offset="5%" stopColor="#D4AF37" stopOpacity={0.4} />
-                              <stop offset="95%" stopColor="#D4AF37" stopOpacity={0.0} />
-                            </linearGradient>
-                            <linearGradient id="colorExpenses" x1="0" y1="0" x2="0" y2="1">
-                              <stop offset="5%" stopColor="#E57373" stopOpacity={0.35} />
-                              <stop offset="95%" stopColor="#E57373" stopOpacity={0.0} />
-                            </linearGradient>
-                          </defs>
-                          <CartesianGrid strokeDasharray="3 3" stroke={theme === 'dark' ? '#2A2A2A' : '#E5E7EB'} vertical={false} />
-                          <XAxis
-                            dataKey="name"
-                            stroke="#888888"
-                            tick={{ fill: theme === 'dark' ? '#888888' : '#6B7280', fontSize: 11 }}
-                            tickLine={{ stroke: theme === 'dark' ? '#333333' : '#E5E7EB' }}
-                          />
-                          <YAxis
-                            stroke="#888888"
-                            tick={{ fill: theme === 'dark' ? '#888888' : '#6B7280', fontSize: 11 }}
-                            tickLine={{ stroke: theme === 'dark' ? '#333333' : '#E5E7EB' }}
-                            tickFormatter={(val: number) => {
-                              if (val === 0) return '₹0';
-                              if (Math.abs(val) >= 10000000) return `₹${(val / 10000000).toFixed(1)}Cr`;
-                              if (Math.abs(val) >= 100000) return `₹${(val / 100000).toFixed(1)}L`;
-                              if (Math.abs(val) >= 1000) return `₹${(val / 1000).toFixed(0)}k`;
-                              return `₹${val}`;
-                            }}
-                          />
-                          <Tooltip
-                            content={({ active, payload, label }) => {
-                              if (active && payload && payload.length) {
-                                const rev = Number(payload[0]?.value || 0);
-                                const exp = Number(payload[1]?.value || 0);
-                                const margin = rev - exp;
-                                return (
-                                  <div className="bg-white dark:bg-[#181818] border border-gray-200 dark:border-[#3A3A3A] p-3 rounded-lg shadow-xl text-xs space-y-1.5 font-mono">
-                                    <div className="font-bold text-gray-900 dark:text-gray-200 border-b border-gray-100 dark:border-[#2E2E2E] pb-1">
-                                      {label} Financials
-                                    </div>
-                                    <div className="flex justify-between items-center space-x-4 text-[#D4AF37]">
-                                      <span>Revenue:</span>
-                                      <span className="font-semibold">{formatCurrency(rev)}</span>
-                                    </div>
-                                    <div className="flex justify-between items-center space-x-4 text-rose-500 dark:text-[#E57373]">
-                                      <span>Expenses:</span>
-                                      <span className="font-semibold">{formatCurrency(exp)}</span>
-                                    </div>
-                                    <div className="flex justify-between items-center space-x-4 border-t border-gray-100 dark:border-[#2E2E2E] pt-1 text-emerald-600 dark:text-emerald-400 font-semibold">
-                                      <span>Net Margin:</span>
-                                      <span>{formatCurrency(margin)}</span>
-                                    </div>
-                                  </div>
-                                );
-                              }
-                              return null;
-                            }}
-                          />
-                          <Area
-                            type="monotone"
-                            dataKey="revenue"
-                            stroke="#D4AF37"
-                            strokeWidth={2.5}
-                            fillOpacity={1}
-                            fill="url(#colorRevenue)"
-                            name="Revenue"
-                          />
-                          <Area
-                            type="monotone"
-                            dataKey="expenses"
-                            stroke="#E57373"
-                            strokeWidth={2}
-                            fillOpacity={1}
-                            fill="url(#colorExpenses)"
-                            name="Expenses"
-                          />
-                        </AreaChart>
-                      </ResponsiveContainer>
-                    </div>
-                  </div>
-
-                  {/* Panel 2: Revenue Breakdown */}
-                  <div className="bg-white dark:bg-[#1E1E1E] rounded-xl p-5 border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/40 transition-all flex flex-col justify-between shadow-sm">
-                    <div>
-                      <div className="flex items-center justify-between mb-3">
-                        <div className="flex items-center space-x-2">
-                          <Receipt className="w-4 h-4 text-[#D4AF37]" />
-                          <h3 className="text-base font-semibold text-gray-900 dark:text-white">Revenue Breakdown</h3>
-                        </div>
-                        <span className="text-[11px] bg-gray-100 dark:bg-[#121212] border border-gray-200 dark:border-[#333333] px-2 py-0.5 rounded-full text-gray-600 dark:text-gray-400 font-mono">
-                          Invoice Status
-                        </span>
-                      </div>
-
-                      <div className="mt-2 p-3.5 rounded-lg bg-gray-50 dark:bg-[#141414] border border-gray-200 dark:border-[#2A2A2A]">
-                        <div className="text-[11px] uppercase tracking-wider text-gray-500 dark:text-gray-400 font-semibold">
-                          Total Invoiced Revenue
-                        </div>
-                        <div className="text-2xl font-bold text-gray-900 dark:text-white font-mono mt-1">
-                          {formatCurrency(revenueBreakdown.totalRevenue)}
-                        </div>
-                      </div>
-
-                      {/* Segmented Progress */}
-                      {(() => {
-                        const total = revenueBreakdown.totalRevenue;
-                        const clearedPct = total > 0 ? Math.round((revenueBreakdown.clearedRevenue / total) * 100) : 0;
-                        const unclearedPct = total > 0 ? 100 - clearedPct : 0;
-
-                        return (
-                          <div className="mt-4 space-y-2">
-                            <div className="flex justify-between text-xs font-mono">
-                              <span className="text-emerald-600 dark:text-emerald-400 font-medium">Cleared: {clearedPct}%</span>
-                              <span className="text-amber-600 dark:text-amber-400 font-medium">Uncleared: {unclearedPct}%</span>
-                            </div>
-                            <div className="w-full h-2.5 bg-gray-200 dark:bg-[#121212] rounded-full overflow-hidden flex border border-gray-300 dark:border-[#2A2A2A]">
-                              <div
-                                className="bg-emerald-500 h-full transition-all duration-500 rounded-l-full"
-                                style={{ width: `${clearedPct}%` }}
-                              />
-                              <div
-                                className="bg-[#D4AF37] h-full transition-all duration-500 rounded-r-full"
-                                style={{ width: `${unclearedPct}%` }}
-                              />
-                            </div>
-                          </div>
-                        );
-                      })()}
-
-                      <div className="mt-4 space-y-2">
-                        <div className="p-2.5 rounded-lg bg-gray-50 dark:bg-[#181818] border border-gray-200 dark:border-[#2A2A2A] flex items-center justify-between">
-                          <div className="flex items-center space-x-2">
-                            <div className="w-2 h-2 rounded-full bg-emerald-500 shadow-sm" />
-                            <div>
-                              <div className="text-xs font-semibold text-gray-800 dark:text-gray-200">Cleared Revenue</div>
-                              <div className="text-[11px] text-gray-500 dark:text-gray-400">{revenueBreakdown.paidCount} Paid Invoices</div>
-                            </div>
-                          </div>
-                          <div className="text-right">
-                            <div className="text-xs font-bold text-emerald-600 dark:text-emerald-400 font-mono">
-                              {formatCurrency(revenueBreakdown.clearedRevenue)}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="p-2.5 rounded-lg bg-gray-50 dark:bg-[#181818] border border-gray-200 dark:border-[#2A2A2A] flex items-center justify-between">
-                          <div className="flex items-center space-x-2">
-                            <div className="w-2 h-2 rounded-full bg-amber-500 shadow-sm" />
-                            <div>
-                              <div className="text-xs font-semibold text-gray-800 dark:text-gray-200">Uncleared Revenue</div>
-                              <div className="text-[11px] text-gray-500 dark:text-gray-400">{revenueBreakdown.pendingCount} Pending / Draft</div>
-                            </div>
-                          </div>
-                          <div className="text-right">
-                            <div className="text-xs font-bold text-amber-600 dark:text-amber-400 font-mono">
-                              {formatCurrency(revenueBreakdown.unclearedRevenue)}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="mt-3 pt-3 border-t border-gray-100 dark:border-[#2A2A2A] flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-                      <span>Collection Efficiency:</span>
-                      <span className="font-semibold text-emerald-600 dark:text-emerald-400 font-mono">
-                        {revenueBreakdown.totalRevenue > 0
-                          ? `${Math.round((revenueBreakdown.clearedRevenue / revenueBreakdown.totalRevenue) * 100)}% Collected`
-                          : 'No Billings'}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Panel 3: Performance Rankings - 4 Dedicated Cards */}
-                  <div className="lg:col-span-3 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-                    {/* Card 1: Top Client (Best of Last Month N-1) */}
-                    <div className="bg-white dark:bg-[#1E1E1E] rounded-xl p-5 border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 transition-all shadow-sm flex flex-col justify-between">
-                      <div>
-                        <div className="flex items-center justify-between mb-3">
-                          <div className="flex items-center space-x-2.5">
-                            <div className="p-2 rounded-lg bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/30">
-                              <Trophy className="w-4 h-4" />
-                            </div>
-                            <div>
-                              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#D4AF37]">
-                                Top Client
-                              </span>
-                              <h4 className="text-xs text-gray-500 dark:text-gray-400">Best of Last Month ({performanceRankings.lastCycleMonthName})</h4>
-                            </div>
-                          </div>
-                          <span className="text-[10px] bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 rounded-full text-amber-600 dark:text-amber-400 font-mono font-semibold">
-                            Cycle N-1
-                          </span>
-                        </div>
-
-                        <div className="mt-2">
-                          <div className="text-base font-bold text-gray-900 dark:text-white tracking-wide truncate" title={performanceRankings.lastMonthTopClient.name}>
-                            {toTitleCase(performanceRankings.lastMonthTopClient.name)}
-                          </div>
-                          <div className="mt-2 flex items-baseline space-x-2">
-                            <span className="text-xl font-bold text-[#D4AF37] font-mono">
-                              {formatCurrency(performanceRankings.lastMonthTopClient.revenue)}
-                            </span>
-                            <span className="text-xs text-gray-500 dark:text-gray-400">Settled Revenue</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="mt-4 pt-3 border-t border-gray-100 dark:border-[#2A2A2A] flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-                        <span>Projects Delivered:</span>
-                        <span className="font-semibold text-gray-800 dark:text-gray-200 font-mono">
-                          {performanceRankings.lastMonthTopClient.projectCount} {performanceRankings.lastMonthTopClient.projectCount === 1 ? 'Project' : 'Projects'}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Card 2: All-Time Star Client */}
-                    <div className="bg-white dark:bg-[#1E1E1E] rounded-xl p-5 border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 transition-all shadow-sm flex flex-col justify-between">
-                      <div>
-                        <div className="flex items-center justify-between mb-3">
-                          <div className="flex items-center space-x-2.5">
-                            <div className="p-2 rounded-lg bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/30">
-                              <Award className="w-4 h-4" />
-                            </div>
-                            <div>
-                              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#D4AF37]">
-                                Star Client
-                              </span>
-                              <h4 className="text-xs text-gray-500 dark:text-gray-400">All-Time Star Account</h4>
-                            </div>
-                          </div>
-                          <span className="text-[10px] bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 rounded-full text-emerald-600 dark:text-emerald-400 font-mono font-semibold">
-                            All-Time #1
-                          </span>
-                        </div>
-
-                        <div className="mt-2">
-                          <div className="text-base font-bold text-gray-900 dark:text-white tracking-wide truncate" title={performanceRankings.allTimeStarClient.name}>
-                            {toTitleCase(performanceRankings.allTimeStarClient.name)}
-                          </div>
-                          <div className="mt-2 flex items-baseline space-x-2">
-                            <span className="text-xl font-bold text-[#D4AF37] font-mono">
-                              {formatCurrency(performanceRankings.allTimeStarClient.revenue)}
-                            </span>
-                            <span className="text-xs text-gray-500 dark:text-gray-400">Lifetime Revenue</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="mt-4 pt-3 border-t border-gray-100 dark:border-[#2A2A2A] flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-                        <span>Lifetime Projects:</span>
-                        <span className="font-semibold text-gray-800 dark:text-gray-200 font-mono">
-                          {performanceRankings.allTimeStarClient.projectCount} {performanceRankings.allTimeStarClient.projectCount === 1 ? 'Project' : 'Projects'}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Card 3: Top Performer (Best of Last Month N-1) */}
-                    <div className="bg-white dark:bg-[#1E1E1E] rounded-xl p-5 border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 transition-all shadow-sm flex flex-col justify-between">
-                      <div>
-                        <div className="flex items-center justify-between mb-3">
-                          <div className="flex items-center space-x-2.5">
-                            <div className="p-2 rounded-lg bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/30">
-                              <Star className="w-4 h-4" />
-                            </div>
-                            <div>
-                              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#D4AF37]">
-                                Top Performer
-                              </span>
-                              <h4 className="text-xs text-gray-500 dark:text-gray-400">Best of Last Month ({performanceRankings.lastCycleMonthName})</h4>
-                            </div>
-                          </div>
-                          <span className="text-[10px] bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 rounded-full text-amber-600 dark:text-amber-400 font-mono font-semibold">
-                            {performanceRankings.lastMonthTopPerformer?.role || 'Top Earner'}
-                          </span>
-                        </div>
-
-                        <div className="mt-2">
-                          <div className="text-base font-bold text-gray-900 dark:text-white tracking-wide truncate">
-                            {performanceRankings.lastMonthTopPerformer ? formatIndianName(performanceRankings.lastMonthTopPerformer.name) : 'No Commissions Logged'}
-                          </div>
-                          <div className="mt-2 flex items-baseline space-x-2">
-                            <span className="text-xl font-bold text-[#D4AF37] font-mono">
-                              {formatCurrency(performanceRankings.lastMonthTopPerformer?.totalEarned || 0)}
-                            </span>
-                            <span className="text-xs text-gray-500 dark:text-gray-400">Earned in {performanceRankings.lastCycleMonthName}</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="mt-4 pt-3 border-t border-gray-100 dark:border-[#2A2A2A] flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-                        <span>Monthly Deliverables:</span>
-                        <span className="font-semibold text-gray-800 dark:text-gray-200 font-mono">
-                          {performanceRankings.lastMonthTopPerformer?.projectCount || 0} Projects
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Card 4: All-Time Top Performer */}
-                    <div className="bg-white dark:bg-[#1E1E1E] rounded-xl p-5 border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 transition-all shadow-sm flex flex-col justify-between">
-                      <div>
-                        <div className="flex items-center justify-between mb-3">
-                          <div className="flex items-center space-x-2.5">
-                            <div className="p-2 rounded-lg bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/30">
-                              <Crown className="w-4 h-4" />
-                            </div>
-                            <div>
-                              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#D4AF37]">
-                                Top Performer
-                              </span>
-                              <h4 className="text-xs text-gray-500 dark:text-gray-400">All-Time Top Performer</h4>
-                            </div>
-                          </div>
-                          <span className="text-[10px] bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 rounded-full text-emerald-600 dark:text-emerald-400 font-mono font-semibold">
-                            {performanceRankings.allTimeTopPerformer?.role || 'Lifetime MVP'}
-                          </span>
-                        </div>
-
-                        <div className="mt-2">
-                          <div className="text-base font-bold text-gray-900 dark:text-white tracking-wide truncate">
-                            {performanceRankings.allTimeTopPerformer ? formatIndianName(performanceRankings.allTimeTopPerformer.name) : 'No Commissions Logged'}
-                          </div>
-                          <div className="mt-2 flex items-baseline space-x-2">
-                            <span className="text-xl font-bold text-[#D4AF37] font-mono">
-                              {formatCurrency(performanceRankings.allTimeTopPerformer?.totalEarned || 0)}
-                            </span>
-                            <span className="text-xs text-gray-500 dark:text-gray-400">Lifetime Payout</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="mt-4 pt-3 border-t border-gray-100 dark:border-[#2A2A2A] flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-                        <span>Lifetime Projects:</span>
-                        <span className="font-semibold text-gray-800 dark:text-gray-200 font-mono">
-                          {performanceRankings.allTimeTopPerformer?.projectCount || 0} Total Projects
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
+              <OverviewDashboard
+                financialProjects={financialProjects}
+                filteredFinancialProjects={filteredFinancialProjects}
+                operationalExpenses={operationalExpenses}
+                operationalIncomes={operationalIncomes}
+                clients={clients}
+                salaryHistory={salaryHistory}
+                invoices={invoices}
+                pendingApprovalsCount={pendingApprovalsCount}
+                selectedMonth={selectedMonth}
+                selectedYear={selectedYear}
+                selectedMonthShortName={selectedMonthShortName}
+                theme={theme}
+                onNavigateToApprovals={handleNavigateToApprovals}
+                renderTimeFilterControls={renderTimeFilterControls}
+                getEmployeeName={getEmployeeName}
+              />
             )}
 
             {/* Tab Content Container wrapped in ErrorBoundary so corrupt data in one tab never white-screens the console */}
@@ -3493,6 +2054,7 @@ export default function DashboardPage() {
                   commissionRules={commissionRules || []}
                   invoices={invoices || []}
                   clients={clients || []}
+                  externalSalaryHistory={salaryHistory || []}
                   onNavigateToGlobalSettings={() => setActiveTab('Settings')}
                 />
               )}
@@ -3518,7 +2080,9 @@ export default function DashboardPage() {
                   users={users || []}
                   setUsers={setUsers}
                   clients={clients || []}
+                  setClients={setClients}
                   projects={financialProjects.length > 0 ? financialProjects : (projects || [])}
+                  setProjects={setProjects}
                   isLoading={isLoadingUsers}
                   onNavigateToSalaryStudio={() => setActiveTab('Salary Studio')}
                   currentEmail={executiveProfile?.email}
@@ -3538,6 +2102,21 @@ export default function DashboardPage() {
                   ].filter((e): e is string => Boolean(e))}
                   userName={executiveProfile?.name}
                 />
+              )}
+
+              {/* Integrated Commerce & Sales Operations Module */}
+              {(activeTab === 'Commerce' || activeTab.toLowerCase() === 'commerce') && (
+                <TabErrorBoundary tabName="Commerce" resetKey="Commerce">
+                  <CommerceModule
+                    lockedEmail={executiveProfile?.email}
+                    currentUser={executiveProfile}
+                    clients={clients || []}
+                    projects={financialProjects.length > 0 ? financialProjects : (projects || [])}
+                    users={users || []}
+                    proposals={proposals || []}
+                    pricingRules={pricingRules || []}
+                  />
+                </TabErrorBoundary>
               )}
 
               {/* App Launcher Satellite Portal */}
@@ -3583,6 +2162,9 @@ export default function DashboardPage() {
             <p className="text-xs text-gray-600 dark:text-gray-400 mb-4">
               Are you sure you want to permanently delete <span className="font-semibold text-gray-900 dark:text-white">{toTitleCase(projectPendingDeletion.projectName)}</span>?
             </p>
+            {deleteProjectError && (
+              <p className="text-xs text-rose-500 mb-3">{deleteProjectError}</p>
+            )}
             <div className="flex justify-end gap-2">
               <button
                 onClick={() => setProjectPendingDeletion(null)}
