@@ -17,9 +17,10 @@ import {
   commitChunkedFirestoreWrites,
   BatchWriteOperation
 } from '@/src/lib/excelParser';
-import { normalizeCategoryKey, resolveCanonicalCategory } from '@/src/lib/taxonomyService';
+import { useDynamicTaxonomy, normalizeCategoryKey, resolveCanonicalCategory } from '@/src/lib/taxonomyService';
 import { ConfirmModal } from '@/src/components/ConfirmModal';
 import SearchableSelect from '@/src/components/SearchableSelect';
+import { useDataCache } from '@/src/components/DataCacheContext';
 import {
   FileText,
   Plus,
@@ -85,14 +86,27 @@ export const FALLBACK_INITIAL_PROPOSALS: ProposalDocument[] = [
   }
 ];
 
-export function ProposalManager() {
-  const [proposals, setProposals] = useState<ProposalDocument[]>([]);
+export interface ProposalManagerProps {
+  proposals?: ProposalDocument[];
+}
+
+export function ProposalManager({ proposals: externalProposals }: ProposalManagerProps = {}) {
+  const {
+    proposals: cachedProposals,
+    pricingRules: cachedPricingRules,
+    setCachedProposals
+  } = useDataCache();
+  const { canonicalCategories } = useDynamicTaxonomy(cachedPricingRules || undefined);
+
+  const seedProposals =
+    (externalProposals && externalProposals.length > 0 ? externalProposals : cachedProposals) || [];
+  const [proposals, setProposals] = useState<ProposalDocument[]>(seedProposals);
   const [pricingCategories, setPricingCategories] = useState<string[]>(STANDARD_CATEGORIES);
   const [searchQuery, setSearchQuery] = useState('');
   const debouncedSearchQuery = useDebounce(searchQuery, 200);
   const effectiveSearchQuery = searchQuery.trim() === '' ? '' : debouncedSearchQuery;
   const [categoryFilter, setCategoryFilter] = useState('ALL');
-  const [isLoading, setIsLoading] = useState(true);
+  const [isLoading, setIsLoading] = useState(seedProposals.length === 0 && cachedProposals === null);
   const [statusNotice, setStatusNotice] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
 
   // Modal State
@@ -111,8 +125,23 @@ export function ProposalManager() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // 1. Listen to proposals
+  // 1. Sync proposals from DataCacheContext / props (attach fallback listener only when cache is cold)
   useEffect(() => {
+    if (cachedProposals !== null) {
+      setProposals(cachedProposals.length > 0 ? cachedProposals : FALLBACK_INITIAL_PROPOSALS);
+      setIsLoading(false);
+      return;
+    }
+    if (externalProposals && externalProposals.length > 0) {
+      setProposals(externalProposals);
+      setCachedProposals(externalProposals);
+      setIsLoading(false);
+      return;
+    }
+    if (!db) {
+      setIsLoading(false);
+      return;
+    }
     setIsLoading(true);
     const safetyTimer = setTimeout(() => {
       setIsLoading(false);
@@ -136,6 +165,7 @@ export function ProposalManager() {
             };
           });
           setProposals(loaded);
+          setCachedProposals(loaded);
         } else {
           setProposals(FALLBACK_INITIAL_PROPOSALS);
         }
@@ -152,44 +182,20 @@ export function ProposalManager() {
       clearTimeout(safetyTimer);
       unsub();
     };
-  }, []);
+  }, [cachedProposals, externalProposals, setCachedProposals]);
 
-  // 2. Real-time onSnapshot listener to /pricingRules and /pricingCategories so dropdowns always mirror active Price Engine tiers
+  // 2. Derive pricingCategories from shared useDynamicTaxonomy singleton (0 duplicate listeners)
   useEffect(() => {
-    const mergeCategories = (incoming: string[]) => {
-      const deduped = new Map<string, string>();
-      STANDARD_CATEGORIES.forEach((c) => deduped.set(normalizeCategoryKey(c), resolveCanonicalCategory(c, STANDARD_CATEGORIES)));
-      incoming.forEach((c) => {
-        const key = normalizeCategoryKey(c);
-        if (key && !deduped.has(key)) {
-          deduped.set(key, resolveCanonicalCategory(c, STANDARD_CATEGORIES));
-        }
-      });
-      return Array.from(deduped.values());
-    };
-
-    let latestCats: string[] = [];
-    let latestRuleCats: string[] = [];
-
-    const unsubCats = onSnapshot(collection(db, COLLECTIONS.PRICING_CATEGORIES), (snap) => {
-      latestCats = snap.docs
-        .map((d) => String(d.data().name || d.id || '').trim())
-        .filter(Boolean);
-      setPricingCategories(mergeCategories([...latestCats, ...latestRuleCats]));
+    const deduped = new Map<string, string>();
+    STANDARD_CATEGORIES.forEach((c) => deduped.set(normalizeCategoryKey(c), resolveCanonicalCategory(c, STANDARD_CATEGORIES)));
+    canonicalCategories.forEach((c) => {
+      const key = normalizeCategoryKey(c);
+      if (key && !deduped.has(key)) {
+        deduped.set(key, resolveCanonicalCategory(c, STANDARD_CATEGORIES));
+      }
     });
-
-    const unsubRules = onSnapshot(collection(db, COLLECTIONS.PRICING_RULES), (snap) => {
-      latestRuleCats = snap.docs
-        .map((d) => String(d.data().category || d.data().tier || '').trim())
-        .filter(Boolean);
-      setPricingCategories(mergeCategories([...latestCats, ...latestRuleCats]));
-    });
-
-    return () => {
-      unsubCats();
-      unsubRules();
-    };
-  }, []);
+    setPricingCategories(Array.from(deduped.values()));
+  }, [canonicalCategories]);
 
   // Filtered proposals
   const filteredProposals = useMemo(() => {

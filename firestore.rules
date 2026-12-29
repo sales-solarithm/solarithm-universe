@@ -91,7 +91,15 @@ service cloud.firestore {
 
     match /auditLogs/{id} {
       allow list: if isOwner();
-      allow get, create, update, delete: if isValidId(id) && isOwner();
+      allow get, update, delete: if isValidId(id) && isOwner();
+      allow create: if isValidId(id) && (
+        isOwner() ||
+        (
+          isActiveEmployee() &&
+          request.resource.data.keys().size() > 0 &&
+          request.resource.data.keys().size() <= 50
+        )
+      );
     }
 
     match /metadata/{id} {

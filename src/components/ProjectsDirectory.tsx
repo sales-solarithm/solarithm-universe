@@ -26,8 +26,8 @@ import {
   toTitleCase, 
   formatIndianName, 
   SCOPE_LABELS,
-  resolveProjectPaymentStatus,
-  findMatchingInvoicesForProject,
+  createInvoiceProjectIndex,
+  resolveProjectPaymentStatusIndexed,
   getEmployeeNameEnhanced,
   formatTwoPartName,
   areIndianNamesMatching,
@@ -198,12 +198,22 @@ export default function ProjectsDirectory({
   const [isSavingProject, setIsSavingProject] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  // Enhanced Helper to resolve employee name with 2-part formatting (Surname & Firstname)
+  // Memoized O(1) cache for employee 2-part name resolution per users snapshot
+  const employeeNameCache = useMemo(() => new Map<string, string>(), [users]);
+
   const getEmployeeName = useCallback((email: string | undefined | null) => {
     if (!email) return 'Unassigned';
+    const cacheKey = String(email).trim().toLowerCase();
+    if (cacheKey === 'connect@solarithmdesign.com' || cacheKey === 'solarithm owner') {
+      return 'Solarithm Owner';
+    }
+    const cached = employeeNameCache.get(cacheKey);
+    if (cached !== undefined) return cached;
     const fullName = getEmployeeNameEnhanced(email, users);
-    return formatTwoPartName(fullName);
-  }, [users]);
+    const formatted = formatTwoPartName(fullName);
+    employeeNameCache.set(cacheKey, formatted);
+    return formatted;
+  }, [users, employeeNameCache]);
 
   // Status Badge Helper
   const getStatusBadge = (status: string) => {
@@ -229,9 +239,11 @@ export default function ProjectsDirectory({
     }
   };
 
+  const invoiceIndex = useMemo(() => createInvoiceProjectIndex(invoices), [invoices]);
+
   // Payment Status Helper
   const getPaymentStatusBadge = (project: any) => {
-    const paymentInfo = resolveProjectPaymentStatus(project, invoices);
+    const paymentInfo = resolveProjectPaymentStatusIndexed(project, invoiceIndex);
     const baseClasses = "w-28 flex items-center justify-center px-2 py-1 rounded text-xs font-semibold text-center";
 
     switch (paymentInfo.status) {
@@ -599,7 +611,7 @@ export default function ProjectsDirectory({
                 Centralized registry with row-level cost, engineer assignment, and sales commission overrides.
               </p>
             </div>
-            <span className="text-xs bg-gray-100 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] px-2.5 py-0.5 rounded-full text-gray-600 dark:text-gray-400 font-mono hidden md:inline-block">
+            <span className="text-xs bg-gray-100 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] px-2.5 py-0.5 rounded-full text-gray-600 dark:text-gray-400 tabular-nums hidden md:inline-block">
               {filteredProjects.length} of {projects.length}
             </span>
           </div>
@@ -836,7 +848,12 @@ export default function ProjectsDirectory({
                   const balance = cost - (desComm + salesComm);
                   const pDate = getProjectDate(proj);
                   const designerAlias = proj.designerEmail || proj.designer_email || proj.designer || proj.assignedDesigner || '';
-                  const desName = getEmployeeName(designerAlias) || formatTwoPartName(proj.designerName) || 'Unassigned';
+                  const isOwnerDesigner =
+                    String(proj.designerName || '').trim().toLowerCase() === 'solarithm owner' ||
+                    String(designerAlias || '').trim().toLowerCase() === 'connect@solarithmdesign.com';
+                  const desName = isOwnerDesigner
+                    ? 'Solarithm Owner'
+                    : getEmployeeName(designerAlias) || formatTwoPartName(proj.designerName) || 'Unassigned';
 
                   return (
                     <tr key={proj.id} className="hover:bg-gray-50 dark:hover:bg-[#252525]/50 transition-colors">
@@ -846,10 +863,10 @@ export default function ProjectsDirectory({
                       <td className="py-3 px-4 text-gray-700 dark:text-gray-300">
                         {toTitleCase(proj.clientName || proj.matchedClient?.companyName || '—')}
                       </td>
-                      <td className="py-3 px-4 font-mono text-gray-600 dark:text-gray-400">
+                      <td className="py-3 px-4 tabular-nums text-gray-600 dark:text-gray-400">
                         {proj.plantCapacity || proj.systemCapacity || proj.capacity ? `${proj.plantCapacity || proj.systemCapacity || proj.capacity} kWp` : '—'}
                       </td>
-                      <td className="py-3 px-4 font-mono text-gray-600 dark:text-gray-400">
+                      <td className="py-3 px-4 tabular-nums text-gray-600 dark:text-gray-400">
                         {formatSafeDate(pDate, 'slash') || '—'}
                       </td>
                       <td className="py-3 px-4 text-gray-700 dark:text-gray-300">
@@ -858,16 +875,16 @@ export default function ProjectsDirectory({
                       <td className="py-3 px-4 text-gray-700 dark:text-gray-300">
                         {desName !== 'N/A' ? desName : <span className="text-gray-400">—</span>}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono text-gray-900 dark:text-white font-medium">
+                      <td className="py-3 px-4 text-right tabular-nums text-gray-900 dark:text-white font-medium">
                         {formatCurrency(cost)}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono text-gray-700 dark:text-gray-300">
+                      <td className="py-3 px-4 text-right tabular-nums text-gray-700 dark:text-gray-300">
                         {formatCurrency(desComm)}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono font-bold text-[#D4AF37]">
+                      <td className="py-3 px-4 text-right tabular-nums font-bold text-[#D4AF37]">
                         {formatCurrency(salesComm)}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                      <td className="py-3 px-4 text-right tabular-nums font-bold text-emerald-600 dark:text-emerald-400">
                         {formatCurrency(balance)}
                       </td>
                       <td className="py-3 px-4 text-center">
@@ -956,7 +973,7 @@ export default function ProjectsDirectory({
                     key={pageNum}
                     type="button"
                     onClick={() => setCurrentPage(pageNum)}
-                    className={`min-w-[32px] h-8 px-2 flex items-center justify-center rounded-lg text-xs font-mono transition-all cursor-pointer ${
+                    className={`min-w-[32px] h-8 px-2 flex items-center justify-center rounded-lg text-xs tabular-nums transition-all cursor-pointer ${
                       isActive
                         ? 'bg-[#D4AF37] text-black font-bold border border-[#D4AF37] shadow-xs'
                         : 'bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-[#333333] text-gray-700 dark:text-gray-300 hover:border-[#D4AF37]/50 hover:bg-gray-50 dark:hover:bg-[#252525]'
@@ -1000,9 +1017,9 @@ export default function ProjectsDirectory({
                     {toTitleCase(detailsProject.projectName)}
                   </h3>
                   <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                    SR. NO: <span className="font-mono font-semibold text-gray-700 dark:text-gray-300">{formatProjectSrNo(detailsProject)}</span>
+                    SR. NO: <span className="tabular-nums font-semibold text-gray-700 dark:text-gray-300">{formatProjectSrNo(detailsProject)}</span>
                     <span className="mx-1.5">·</span>
-                    ID: <span className="font-mono text-gray-600 dark:text-gray-400">{detailsProject.id || 'N/A'}</span>
+                    ID: <span className="tabular-nums text-gray-600 dark:text-gray-400">{detailsProject.id || 'N/A'}</span>
                   </p>
                 </div>
               </div>
@@ -1046,7 +1063,7 @@ export default function ProjectsDirectory({
                 {/* Plant Capacity (kWp) */}
                 <div className="p-3.5 rounded-xl border border-gray-200 dark:border-[#2D2D2D] bg-white dark:bg-[#1A1A1A]">
                   <span className="text-[10px] font-semibold uppercase text-gray-500 dark:text-gray-400 tracking-wider">Plant Capacity (kWp)</span>
-                  <div className="text-sm font-bold text-gray-900 dark:text-white font-mono mt-1">
+                  <div className="text-sm font-bold text-gray-900 dark:text-white tabular-nums mt-1">
                     {detailsProject.plantCapacity || detailsProject.systemCapacity || detailsProject.capacity 
                       ? `${detailsProject.plantCapacity || detailsProject.systemCapacity || detailsProject.capacity} kWp` 
                       : '—'}
@@ -1056,7 +1073,7 @@ export default function ProjectsDirectory({
                 {/* Project Date */}
                 <div className="p-3.5 rounded-xl border border-gray-200 dark:border-[#2D2D2D] bg-white dark:bg-[#1A1A1A]">
                   <span className="text-[10px] font-semibold uppercase text-gray-500 dark:text-gray-400 tracking-wider">Project Date</span>
-                  <div className="text-sm font-bold text-gray-900 dark:text-white font-mono mt-1">
+                  <div className="text-sm font-bold text-gray-900 dark:text-white tabular-nums mt-1">
                     {formatSafeDate(getProjectDate(detailsProject), 'slash') || '—'}
                   </div>
                 </div>
@@ -1064,7 +1081,7 @@ export default function ProjectsDirectory({
                 {/* Pricing Category / Tier */}
                 <div className="p-3.5 rounded-xl border border-gray-200 dark:border-[#2D2D2D] bg-white dark:bg-[#1A1A1A]">
                   <span className="text-[10px] font-semibold uppercase text-gray-500 dark:text-gray-400 tracking-wider">Pricing Category / Tier</span>
-                  <div className="text-sm font-bold text-[#D4AF37] font-mono mt-1">
+                  <div className="text-sm font-bold text-[#D4AF37] tabular-nums mt-1">
                     {detailsProject.pricingCategory || detailsProject.category || 'Standard Tier'}
                   </div>
                 </div>
@@ -1079,25 +1096,31 @@ export default function ProjectsDirectory({
                   <div>
                     <span className="text-gray-500">Sales Person / Sales Executive:</span>
                     <div className="text-sm font-semibold text-gray-900 dark:text-white mt-0.5">
-                      {formatIndianName(
-                        detailsProject.salesPerson || 
-                        detailsProject.salesExecutive || 
-                        detailsProject.salesRep || 
-                        getEmployeeName(detailsProject.salesPersonEmail || detailsProject.salesEmail) || 
-                        'Unassigned'
-                      )}
+                      {String(detailsProject.salesPersonName || detailsProject.salesPerson || '').trim().toLowerCase() === 'solarithm owner' ||
+                      String(detailsProject.salesPersonEmail || detailsProject.salesEmail || '').trim().toLowerCase() === 'connect@solarithmdesign.com'
+                        ? 'Solarithm Owner'
+                        : formatIndianName(
+                            detailsProject.salesPerson ||
+                              detailsProject.salesExecutive ||
+                              detailsProject.salesRep ||
+                              getEmployeeName(detailsProject.salesPersonEmail || detailsProject.salesEmail) ||
+                              'Unassigned'
+                          )}
                     </div>
                     {detailsProject.salesPersonEmail && (
-                      <span className="text-[11px] text-gray-400 font-mono">{detailsProject.salesPersonEmail}</span>
+                      <span className="text-xs text-gray-400">{detailsProject.salesPersonEmail}</span>
                     )}
                   </div>
 
                   <div>
                     <span className="text-gray-500">Assigned Designer Name &amp; ID:</span>
                     <div className="text-sm font-semibold text-gray-900 dark:text-white mt-0.5">
-                      {getEmployeeName(detailsProject.designerEmail || detailsProject.assignedDesigner || detailsProject.designer) || formatTwoPartName(detailsProject.designerName) || 'Unassigned'}
+                      {String(detailsProject.designerName || '').trim().toLowerCase() === 'solarithm owner' ||
+                      String(detailsProject.designerEmail || detailsProject.assignedDesigner || detailsProject.designer || '').trim().toLowerCase() === 'connect@solarithmdesign.com'
+                        ? 'Solarithm Owner'
+                        : getEmployeeName(detailsProject.designerEmail || detailsProject.assignedDesigner || detailsProject.designer) || formatTwoPartName(detailsProject.designerName) || 'Unassigned'}
                     </div>
-                    <div className="text-[11px] text-gray-400 font-mono mt-0.5">
+                    <div className="text-xs text-gray-400 mt-0.5">
                       ID: {detailsProject.designerEmployeeId || detailsProject.designerId || detailsProject.designerEmail || 'N/A'}
                     </div>
                   </div>
@@ -1145,28 +1168,28 @@ export default function ProjectsDirectory({
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                   <div className="p-3.5 rounded-xl border border-gray-200 dark:border-[#2D2D2D] bg-white dark:bg-[#1A1A1A]">
                     <span className="text-[10px] font-semibold uppercase text-gray-500 dark:text-gray-400">Final Cost (₹)</span>
-                    <div className="text-base font-bold text-gray-900 dark:text-white font-mono mt-1">
+                    <div className="text-base font-bold text-gray-900 dark:text-white tabular-nums mt-1">
                       {formatCurrency(resolveProjectCost(detailsProject))}
                     </div>
                   </div>
 
                   <div className="p-3.5 rounded-xl border border-gray-200 dark:border-[#2D2D2D] bg-white dark:bg-[#1A1A1A]">
                     <span className="text-[10px] font-semibold uppercase text-gray-500 dark:text-gray-400">Designer Expense (₹)</span>
-                    <div className="text-base font-bold text-gray-800 dark:text-gray-200 font-mono mt-1">
+                    <div className="text-base font-bold text-gray-800 dark:text-gray-200 tabular-nums mt-1">
                       {formatCurrency(resolveDesignerCommission(detailsProject))}
                     </div>
                   </div>
 
                   <div className="p-3.5 rounded-xl border border-[#D4AF37]/30 bg-[#D4AF37]/5">
                     <span className="text-[10px] font-semibold uppercase text-[#D4AF37]">Sales Commission (₹)</span>
-                    <div className="text-base font-bold text-[#D4AF37] font-mono mt-1">
+                    <div className="text-base font-bold text-[#D4AF37] tabular-nums mt-1">
                       {formatCurrency(resolveSalesCommission(detailsProject))}
                     </div>
                   </div>
 
                   <div className="p-3.5 rounded-xl border border-emerald-500/30 bg-emerald-500/5">
                     <span className="text-[10px] font-semibold uppercase text-emerald-600 dark:text-emerald-400">Net Balance (₹)</span>
-                    <div className="text-base font-bold text-emerald-600 dark:text-emerald-400 font-mono mt-1">
+                    <div className="text-base font-bold text-emerald-600 dark:text-emerald-400 tabular-nums mt-1">
                       {formatCurrency(
                         resolveProjectCost(detailsProject) -
                         (resolveDesignerCommission(detailsProject) +
@@ -1211,6 +1234,8 @@ export default function ProjectsDirectory({
           clients={clients}
           users={users}
           scopes={scopeOptions}
+          pricingRules={pricingRules}
+          commissionRules={commissionRules}
           onClose={() => {
             setIsEditModalOpen(false);
             setEditingProject(null);

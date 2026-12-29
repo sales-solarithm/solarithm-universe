@@ -482,6 +482,13 @@ export function getEmployeeNameEnhanced(
   const rawIdentifier = String(email).trim();
   const cleanIdentifier = rawIdentifier.toLowerCase();
 
+  if (
+    cleanIdentifier === 'connect@solarithmdesign.com' ||
+    cleanIdentifier === 'solarithm owner'
+  ) {
+    return 'Solarithm Owner';
+  }
+
   const user = (users || []).find((u) => {
     if (!u) return false;
     const candidates = [
@@ -734,7 +741,12 @@ export function resolveClientSalesName(
   rawSales: string | undefined | null,
   users: any[] = []
 ): string {
-  if (!rawSales || isGenericSalesEmail(rawSales)) return '—';
+  if (!rawSales) return '—';
+  const cleanRaw = String(rawSales).trim().toLowerCase();
+  if (cleanRaw === 'connect@solarithmdesign.com' || cleanRaw === 'solarithm owner') {
+    return 'Solarithm Owner';
+  }
+  if (isGenericSalesEmail(rawSales)) return '—';
   const resolved = formatTwoPartName(getEmployeeNameEnhanced(rawSales, users));
   if (!resolved || resolved === 'Unassigned' || resolved === 'N/A' || isGenericSalesName(resolved)) {
     return '—';
@@ -1707,6 +1719,184 @@ export function resolveProjectPaymentStatus(
     project.paymentStatus || 
     project.payment_status || 
     project.invoiceStatus || 
+    ''
+  ).toLowerCase().trim();
+
+  if (explicitStatus === 'paid' || explicitStatus === 'cleared') {
+    return { status: 'paid', label: 'Paid' };
+  }
+  if (explicitStatus === 'partially paid' || explicitStatus === 'partially_paid' || explicitStatus === 'partial') {
+    return { status: 'partially_paid', label: 'Partially Paid' };
+  }
+  if (explicitStatus === 'sent' || explicitStatus === 'invoiced') {
+    return { status: 'sent', label: 'Invoice Sent' };
+  }
+
+  return { status: 'pending', label: 'Payment Pending' };
+}
+
+export interface InvoiceProjectIndex {
+  byInvoiceId: Map<string, number[]>;
+  byInvoiceNo: Map<string, number[]>;
+  byProjectId: Map<string, number[]>;
+  byExactRowDesc: Map<string, number[]>;
+  uniqueRowDescs: Array<{ desc: string; indices: number[] }>;
+  invoices: any[];
+}
+
+function appendIndexEntry(map: Map<string, number[]>, key: string, idx: number) {
+  if (!key) return;
+  const arr = map.get(key);
+  if (arr) {
+    if (arr[arr.length - 1] !== idx) arr.push(idx);
+  } else {
+    map.set(key, [idx]);
+  }
+}
+
+export function createInvoiceProjectIndex(invoices: any[] = []): InvoiceProjectIndex {
+  const byInvoiceId = new Map<string, number[]>();
+  const byInvoiceNo = new Map<string, number[]>();
+  const byProjectId = new Map<string, number[]>();
+  const byExactRowDesc = new Map<string, number[]>();
+
+  if (!Array.isArray(invoices) || invoices.length === 0) {
+    return { byInvoiceId, byInvoiceNo, byProjectId, byExactRowDesc, uniqueRowDescs: [], invoices: [] };
+  }
+
+  for (let i = 0; i < invoices.length; i++) {
+    const inv = invoices[i];
+    if (!inv) continue;
+
+    const invId = String(inv.id || '').trim().toLowerCase();
+    const invNo = String(inv.invNo || '').trim().toLowerCase();
+    appendIndexEntry(byInvoiceId, invId, i);
+    appendIndexEntry(byInvoiceNo, invNo, i);
+
+    if (inv.projectId) {
+      appendIndexEntry(byProjectId, String(inv.projectId).trim().toLowerCase(), i);
+    }
+    if (Array.isArray(inv.projectIds)) {
+      for (const pid of inv.projectIds) {
+        appendIndexEntry(byProjectId, String(pid || '').trim().toLowerCase(), i);
+      }
+    }
+
+    if (Array.isArray(inv.rows)) {
+      for (const row of inv.rows) {
+        if (!row) continue;
+        const rowProjId = String(row.projectId || '').trim().toLowerCase();
+        const rowAltId = String(row.id || '').trim().toLowerCase();
+        appendIndexEntry(byProjectId, rowProjId, i);
+        appendIndexEntry(byProjectId, rowAltId, i);
+
+        const rowDesc = String(row.desc || row.projectName || '').trim().toLowerCase();
+        appendIndexEntry(byExactRowDesc, rowDesc, i);
+      }
+    }
+  }
+
+  const uniqueRowDescs = Array.from(byExactRowDesc.entries()).map(([desc, indices]) => ({
+    desc,
+    indices,
+  }));
+
+  return {
+    byInvoiceId,
+    byInvoiceNo,
+    byProjectId,
+    byExactRowDesc,
+    uniqueRowDescs,
+    invoices,
+  };
+}
+
+export function findMatchingInvoicesIndexed(project: any, index: InvoiceProjectIndex): any[] {
+  if (!project || !index || index.invoices.length === 0) return [];
+
+  const projId = String(project.id || '').trim().toLowerCase();
+  const projName = String(project.projectName || project.name || '').trim().toLowerCase();
+  const projInvId = String(project.invoiceId || '').trim().toLowerCase();
+  const projInvNo = String(project.invoiceNo || project.invoiceNumber || '').trim().toLowerCase();
+
+  const matchedSet = new Set<number>();
+
+  if (projInvId) {
+    const arr = index.byInvoiceId.get(projInvId);
+    if (arr) for (const idx of arr) matchedSet.add(idx);
+  }
+  if (projInvNo) {
+    const arr = index.byInvoiceNo.get(projInvNo);
+    if (arr) for (const idx of arr) matchedSet.add(idx);
+  }
+  if (projId) {
+    const arr = index.byProjectId.get(projId);
+    if (arr) for (const idx of arr) matchedSet.add(idx);
+  }
+  if (projName) {
+    const exactArr = index.byExactRowDesc.get(projName);
+    if (exactArr) for (const idx of exactArr) matchedSet.add(idx);
+
+    for (let i = 0; i < index.uniqueRowDescs.length; i++) {
+      const entry = index.uniqueRowDescs[i];
+      if (entry.desc !== projName && (entry.desc.includes(projName) || projName.includes(entry.desc))) {
+        for (const idx of entry.indices) matchedSet.add(idx);
+      }
+    }
+  }
+
+  if (matchedSet.size === 0) return [];
+  if (matchedSet.size === 1) {
+    const first = matchedSet.values().next().value;
+    return first !== undefined ? [index.invoices[first]] : [];
+  }
+  return Array.from(matchedSet)
+    .sort((a, b) => a - b)
+    .map((idx) => index.invoices[idx]);
+}
+
+export function resolveProjectPaymentStatusIndexed(
+  project: any,
+  index: InvoiceProjectIndex
+): { status: 'paid' | 'partially_paid' | 'sent' | 'pending'; label: string; invoiceNo?: string } {
+  if (!project) {
+    return { status: 'pending', label: 'Payment Pending' };
+  }
+
+  const matchingInvoices = findMatchingInvoicesIndexed(project, index);
+  if (matchingInvoices.length > 0) {
+    const partialInv = matchingInvoices.find((inv) => {
+      const s = String(inv.status || '').toLowerCase().trim();
+      return s === 'partially paid' || s === 'partially_paid' || s === 'partial';
+    });
+    if (partialInv) {
+      return { status: 'partially_paid', label: 'Partially Paid', invoiceNo: partialInv.invNo };
+    }
+
+    const paidInv = matchingInvoices.find((inv) => {
+      const s = String(inv.status || '').toLowerCase().trim();
+      return s === 'paid' || s === 'settled' || s === 'full';
+    });
+    if (paidInv) {
+      return { status: 'paid', label: 'Paid', invoiceNo: paidInv.invNo };
+    }
+
+    const sentOrPendingInv = matchingInvoices.find((inv) => {
+      const s = String(inv.status || '').toLowerCase().trim();
+      return s === 'sent' || s === 'invoiced' || s === 'pending' || s === 'unpaid' || !s;
+    });
+    if (sentOrPendingInv) {
+      return { status: 'sent', label: 'Invoice Sent', invoiceNo: sentOrPendingInv.invNo };
+    }
+
+    const anyInv = matchingInvoices[0];
+    return { status: 'sent', label: 'Invoice Sent', invoiceNo: anyInv.invNo };
+  }
+
+  const explicitStatus = String(
+    project.paymentStatus ||
+    project.payment_status ||
+    project.invoiceStatus ||
     ''
   ).toLowerCase().trim();
 

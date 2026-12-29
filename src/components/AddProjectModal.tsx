@@ -15,6 +15,7 @@ import {
   resolveCanonicalCategory
 } from '@/src/lib/taxonomyService';
 import SearchableSelect, { SearchableSelectOption } from './SearchableSelect';
+import { useDataCache } from '@/src/components/DataCacheContext';
 import {
   findMatchingCapacityRow,
   calculateSlabCost,
@@ -125,68 +126,102 @@ export default function AddProjectModal({
   onProjectCreated,
   currentUser
 }: AddProjectModalProps) {
-  // Live listeners for Firestore Universe SSOT collections
+  const {
+    scopes: cachedScopes,
+    pricingRules: cachedPricingRules,
+    commissionRules: cachedCommissionRules
+  } = useDataCache();
+
+  // Fallback listeners ONLY when props and DataCacheContext are cold
   const [internalPricingRules, setInternalPricingRules] = useState<any[]>([]);
   const [internalCommissionRules, setInternalCommissionRules] = useState<any[]>([]);
-  const [dbScopes, setDbScopes] = useState<ScopeDocument[]>([]);
+  const [fallbackDbScopes, setFallbackDbScopes] = useState<ScopeDocument[]>([]);
+
+  const dbScopes = useMemo(() => {
+    if (cachedScopes && cachedScopes.length > 0) return cachedScopes;
+    return fallbackDbScopes;
+  }, [cachedScopes, fallbackDbScopes]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !db) return;
+    const unsubs: (() => void)[] = [];
 
-    // 1. Subscribe to /scopes (Universe SSOT)
-    const unsubScopes = onSnapshot(
-      collection(db, COLLECTIONS.SCOPES),
-      (snap) => {
-        if (!snap.empty) {
-          const loaded: ScopeDocument[] = snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              name: String(data.name || d.id).trim(),
-              hasSubServices: Boolean(data.hasSubServices),
-              subServices: Array.isArray(data.subServices) ? data.subServices : []
-            };
-          });
-          setDbScopes(loaded);
-        }
-      },
-      (err) => console.warn('[AddProjectModal] Scopes listener notice:', err)
-    );
+    const hasScopes = cachedScopes !== null && cachedScopes.length > 0;
+    const hasPricing = (externalPricingRules && externalPricingRules.length > 0) || cachedPricingRules !== null;
+    const hasComm = (externalCommissionRules && externalCommissionRules.length > 0) || cachedCommissionRules !== null;
 
-    // 2. Subscribe to /pricingRules
-    const unsubPricing = onSnapshot(
-      collection(db, COLLECTIONS.PRICING_RULES),
-      (snap) => {
-        const rules = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-        setInternalPricingRules(rules);
-      },
-      (err) => console.warn('[AddProjectModal] Pricing rules listener notice:', err)
-    );
+    if (!hasScopes) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, COLLECTIONS.SCOPES),
+          (snap) => {
+            if (!snap.empty) {
+              const loaded: ScopeDocument[] = snap.docs.map((d) => {
+                const data = d.data();
+                return {
+                  id: d.id,
+                  name: String(data.name || d.id).trim(),
+                  hasSubServices: Boolean(data.hasSubServices),
+                  subServices: Array.isArray(data.subServices) ? data.subServices : []
+                };
+              });
+              setFallbackDbScopes(loaded);
+            }
+          },
+          (err) => console.warn('[AddProjectModal] Scopes listener notice:', err)
+        )
+      );
+    }
 
-    // 3. Subscribe to commissionRules
-    const unsubComm = onSnapshot(
-      collection(db, COLLECTIONS.COMMISSION_RULES),
-      (snap) => {
-        const rules = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-        setInternalCommissionRules(rules);
-      },
-      (err) => console.warn('[AddProjectModal] Commission rules listener notice:', err)
-    );
+    if (!hasPricing) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, COLLECTIONS.PRICING_RULES),
+          (snap) => {
+            const rules = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+            setInternalPricingRules(rules);
+          },
+          (err) => console.warn('[AddProjectModal] Pricing rules listener notice:', err)
+        )
+      );
+    }
+
+    if (!hasComm) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, COLLECTIONS.COMMISSION_RULES),
+          (snap) => {
+            const rules = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+            setInternalCommissionRules(rules);
+          },
+          (err) => console.warn('[AddProjectModal] Commission rules listener notice:', err)
+        )
+      );
+    }
 
     return () => {
-      unsubScopes();
-      unsubPricing();
-      unsubComm();
+      unsubs.forEach((u) => u());
     };
-  }, [isOpen]);
+  }, [
+    isOpen,
+    cachedScopes,
+    externalPricingRules?.length,
+    cachedPricingRules,
+    externalCommissionRules?.length,
+    cachedCommissionRules
+  ]);
 
   const activePricingRules = useMemo(() => {
-    return externalPricingRules.length > 0 ? externalPricingRules : internalPricingRules;
-  }, [externalPricingRules, internalPricingRules]);
+    if (externalPricingRules.length > 0) return externalPricingRules;
+    if (cachedPricingRules && cachedPricingRules.length > 0) return cachedPricingRules;
+    return internalPricingRules;
+  }, [externalPricingRules, cachedPricingRules, internalPricingRules]);
 
   const activeCommissionRules = useMemo(() => {
-    return externalCommissionRules.length > 0 ? externalCommissionRules : internalCommissionRules;
-  }, [externalCommissionRules, internalCommissionRules]);
+    if (externalCommissionRules.length > 0) return externalCommissionRules;
+    if (cachedCommissionRules && cachedCommissionRules.length > 0) return cachedCommissionRules;
+    return internalCommissionRules;
+  }, [externalCommissionRules, cachedCommissionRules, internalCommissionRules]);
 
   const { canonicalCategories } = useDynamicTaxonomy(activePricingRules);
 

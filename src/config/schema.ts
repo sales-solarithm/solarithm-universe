@@ -71,7 +71,26 @@ export const REGISTERED_APP_FIELDS = {
 } as const;
 export const CLIENT_STATUS = { PENDING: 'pending_approval', APPROVED: 'approved', REJECTED: 'rejected' } as const;
 export const PROJECT_STATUS = { NOT_STARTED: 'not_started', IN_PROGRESS: 'in_progress', REQUIRED_DATA_PENDING: 'required_data_pending', IN_REVISION: 'in_revision', IN_VERIFICATION: 'in_verification', DELAYED: 'delayed', COMPLETED: 'completed' } as const;
-export const CLIENT_FIELDS = { COMPANY_NAME: 'companyName', CONTACT_PERSON: 'contactPerson', EMAIL: 'email', PHONE: 'phone', CITY: 'city', GSTIN: 'gstin', PRICING_CATEGORY: 'pricingCategory', SALES_PERSON_EMAIL: 'salesPersonEmail', PROPOSAL_NUMBER: 'proposalNumber', STATUS: 'status', CREATED_AT: 'createdAt' } as const;
+export const CLIENT_FIELDS = {
+  COMPANY_NAME: 'companyName',
+  CONTACT_PERSON: 'contactPerson',
+  EMAIL: 'email',
+  CLIENT_EMAIL: 'clientEmail',
+  PHONE: 'phone',
+  CONTACT_NUMBER: 'contactNumber',
+  CITY: 'city',
+  PINCODE: 'pincode',
+  GSTIN: 'gstin',
+  PAN: 'pan',
+  CONSUMER_NUMBER: 'consumerNumber',
+  SANCTION_NUMBER: 'sanctionNumber',
+  BILLING_ADDRESS: 'billingAddress',
+  PRICING_CATEGORY: 'pricingCategory',
+  SALES_PERSON_EMAIL: 'salesPersonEmail',
+  PROPOSAL_NUMBER: 'proposalNumber',
+  STATUS: 'status',
+  CREATED_AT: 'createdAt'
+} as const;
 export const PROJECT_FIELDS = {
   PROJECT_NUMBER: 'projectNumber',
   SR_NUMBER: 'srNumber',

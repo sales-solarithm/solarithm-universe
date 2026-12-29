@@ -4,9 +4,12 @@ import {
   getDocs,
   getDoc,
   setDoc,
+  addDoc,
   deleteDoc,
+  writeBatch,
   query,
   where,
+  or,
   Firestore
 } from 'firebase/firestore';
 import * as XLSX from 'xlsx';
@@ -689,6 +692,7 @@ export async function provisionUserAndEmployee(
   options?: {
     existingEmployee?: any;
     authUid?: string;
+    existingMatches?: any[];
   }
 ): Promise<{
   uid: string;
@@ -698,7 +702,7 @@ export async function provisionUserAndEmployee(
   const normalized = buildNormalizedEmployeePayload(formData, options?.existingEmployee);
   const empDocId = normalized.empId || options?.existingEmployee?.id || `emp_${Date.now()}`;
 
-  // Collect all email aliases for duplicate discovery
+  // Collect primary email aliases for compact duplicate discovery
   const lookupEmails = Array.from(
     new Set(
       [
@@ -733,63 +737,69 @@ export async function provisionUserAndEmployee(
     if (coll === 'employees' && docId !== empDocId) {
       duplicateEmpIdsToDelete.add(docId);
     }
+    if (coll === 'users' && docId) {
+      duplicateUserIdsToDelete.add(docId);
+    }
   };
 
-  if (dbInstance) {
-    const emailFields = [
-      'email',
-      'officialEmail',
-      'officialWorkEmail',
-      'workEmail',
-      'personalEmail',
-      'personalEmailAddress',
-      'authEmail'
-    ];
-
-    const lookupTasks: Promise<void>[] = [];
-
-    lookupEmails.forEach((em) => {
-      emailFields.forEach((field) => {
-        lookupTasks.push(
-          getDocs(query(collection(dbInstance, COLLECTIONS.EMPLOYEES), where(field, '==', em)))
-            .then((snap) => {
-              snap.forEach((d) => inspectMatchedDoc(d.id, d.data(), 'employees'));
-            })
-            .catch(() => {})
-        );
-        lookupTasks.push(
-          getDocs(query(collection(dbInstance, COLLECTIONS.USERS), where(field, '==', em)))
-            .then((snap) => {
-              snap.forEach((d) => {
-                inspectMatchedDoc(d.id, d.data(), 'users');
-                duplicateUserIdsToDelete.add(d.id);
-              });
-            })
-            .catch(() => {})
-        );
-      });
+  // Seed duplicate discovery from in-memory matches when supplied by caller (0 extra Firestore reads)
+  if (Array.isArray(options?.existingMatches)) {
+    const emailSet = new Set(lookupEmails);
+    const targetEmpId = String(normalized.empId || '').trim().toLowerCase();
+    options.existingMatches.forEach((rec) => {
+      if (!rec) return;
+      const recEmails = [rec.email, rec.officialEmail, rec.officialWorkEmail, rec.personalEmail, rec.personalEmailAddress]
+        .map((e) => String(e || '').trim().toLowerCase())
+        .filter(Boolean);
+      const recEmpId = String(rec.empId || rec.employeeId || '').trim().toLowerCase();
+      const isMatch =
+        (targetEmpId && recEmpId === targetEmpId) ||
+        recEmails.some((em) => emailSet.has(em));
+      if (!isMatch) return;
+      if (rec.id) inspectMatchedDoc(String(rec.id), rec, 'employees');
+      const linkedUserId = String(rec.authUid || rec.uid || '').trim();
+      if (linkedUserId) inspectMatchedDoc(linkedUserId, rec, 'users');
     });
+  }
 
+  if (dbInstance) {
+    // 1. Direct read of canonical /employees/{empDocId}
+    const directRead = getDoc(doc(dbInstance, COLLECTIONS.EMPLOYEES, empDocId))
+      .then((snap) => {
+        if (snap.exists()) inspectMatchedDoc(snap.id, snap.data(), 'employees');
+      })
+      .catch(() => {});
+
+    // 2. Compact or() queries (at most 1 per collection instead of 18-40 separate where() queries)
+    const clauses: ReturnType<typeof where>[] = [];
+    lookupEmails.forEach((em) => {
+      clauses.push(where('email', '==', em));
+      clauses.push(where('personalEmail', '==', em));
+    });
     if (normalized.empId) {
-      ['empId', 'employeeId'].forEach((field) => {
-        lookupTasks.push(
-          getDocs(query(collection(dbInstance, COLLECTIONS.EMPLOYEES), where(field, '==', normalized.empId)))
-            .then((snap) => {
-              snap.forEach((d) => inspectMatchedDoc(d.id, d.data(), 'employees'));
-            })
-            .catch(() => {})
-        );
-        lookupTasks.push(
-          getDocs(query(collection(dbInstance, COLLECTIONS.USERS), where(field, '==', normalized.empId)))
-            .then((snap) => {
-              snap.forEach((d) => {
-                inspectMatchedDoc(d.id, d.data(), 'users');
-                duplicateUserIdsToDelete.add(d.id);
-              });
-            })
-            .catch(() => {})
-        );
-      });
+      clauses.push(where('empId', '==', normalized.empId));
+    }
+
+    const lookupTasks: Promise<void>[] = [directRead];
+    if (clauses.length > 0) {
+      const empColl = collection(dbInstance, COLLECTIONS.EMPLOYEES);
+      const userColl = collection(dbInstance, COLLECTIONS.USERS);
+      const empQuery = clauses.length === 1 ? query(empColl, clauses[0]) : query(empColl, or(...clauses));
+      const userQuery = clauses.length === 1 ? query(userColl, clauses[0]) : query(userColl, or(...clauses));
+      lookupTasks.push(
+        getDocs(empQuery)
+          .then((snap) => {
+            snap.forEach((d) => inspectMatchedDoc(d.id, d.data(), 'employees'));
+          })
+          .catch(() => {})
+      );
+      lookupTasks.push(
+        getDocs(userQuery)
+          .then((snap) => {
+            snap.forEach((d) => inspectMatchedDoc(d.id, d.data(), 'users'));
+          })
+          .catch(() => {})
+      );
     }
 
     await Promise.all(lookupTasks);
@@ -891,6 +901,7 @@ export async function deleteUserAndEmployeeRecord(
     empId?: string;
     personalEmail?: string;
     officialEmail?: string;
+    existingMatches?: any[];
   }
 ): Promise<void> {
   if (!dbInstance) return;
@@ -912,7 +923,22 @@ export async function deleteUserAndEmployeeRecord(
     if (e && e.trim()) emailCandidates.add(e.trim().toLowerCase());
   });
 
-  // Read target /employees doc first (if present) so all linked UIDs, empIds, and emails are discovered
+  // Include in-memory matched records when supplied to avoid unnecessary query fan-out
+  if (Array.isArray(extra?.existingMatches)) {
+    extra.existingMatches.forEach((rec) => {
+      if (!rec) return;
+      if (rec.id) addRef(COLLECTIONS.EMPLOYEES, String(rec.id));
+      if (rec.empId) empIdCandidates.add(String(rec.empId).trim());
+      if (rec.employeeId) empIdCandidates.add(String(rec.employeeId).trim());
+      if (rec.uid) uidCandidates.add(String(rec.uid).trim());
+      if (rec.authUid) uidCandidates.add(String(rec.authUid).trim());
+      [rec.email, rec.officialEmail, rec.officialWorkEmail, rec.personalEmail, rec.personalEmailAddress].forEach((e) => {
+        if (e && String(e).trim()) emailCandidates.add(String(e).trim().toLowerCase());
+      });
+    });
+  }
+
+  // Read target /employees doc directly first (1 getDoc read) so all linked UIDs, empIds, and emails are discovered
   if (employeeId && employeeId.trim()) {
     const cleanEmpDocId = employeeId.trim();
     addRef(COLLECTIONS.EMPLOYEES, cleanEmpDocId);
@@ -947,54 +973,32 @@ export async function deleteUserAndEmployeeRecord(
     addRef(COLLECTIONS.USERS, uid);
   });
 
-  const queryCollectionMatches = async (collName: string, field: string, value: string) => {
-    try {
-      const q = query(collection(dbInstance, collName), where(field, '==', value));
-      const snap = await getDocs(q);
-      snap.forEach((docSnap) => {
-        addRef(collName, docSnap.id);
-      });
-    } catch (err) {
-      console.warn(`[userService] Deletion lookup ${collName}.${field} warning:`, err);
-    }
-  };
-
-  const lookupTasks: Promise<void>[] = [];
-
-  empIdCandidates.forEach((eid) => {
-    const upperEid = eid.toUpperCase();
-    [eid, upperEid].forEach((val) => {
-      lookupTasks.push(queryCollectionMatches(COLLECTIONS.EMPLOYEES, 'empId', val));
-      lookupTasks.push(queryCollectionMatches(COLLECTIONS.EMPLOYEES, 'employeeId', val));
-      lookupTasks.push(queryCollectionMatches(COLLECTIONS.USERS, 'empId', val));
-      lookupTasks.push(queryCollectionMatches(COLLECTIONS.USERS, 'employeeId', val));
-    });
-  });
-
-  uidCandidates.forEach((uid) => {
-    lookupTasks.push(queryCollectionMatches(COLLECTIONS.EMPLOYEES, 'uid', uid));
-    lookupTasks.push(queryCollectionMatches(COLLECTIONS.EMPLOYEES, 'authUid', uid));
-    lookupTasks.push(queryCollectionMatches(COLLECTIONS.USERS, 'uid', uid));
-    lookupTasks.push(queryCollectionMatches(COLLECTIONS.USERS, 'authUid', uid));
-  });
-
-  const emailFields = [
-    'email',
-    'officialWorkEmail',
-    'workEmail',
-    'officialEmail',
-    'personalEmail',
-    'personalEmailAddress',
-    'authEmail'
-  ];
+  // Build at most 1-2 compact or() queries instead of 30+ parallel where() queries
+  const clauses: ReturnType<typeof where>[] = [];
   emailCandidates.forEach((em) => {
-    emailFields.forEach((field) => {
-      lookupTasks.push(queryCollectionMatches(COLLECTIONS.EMPLOYEES, field, em));
-      lookupTasks.push(queryCollectionMatches(COLLECTIONS.USERS, field, em));
-    });
+    clauses.push(where('email', '==', em));
+    clauses.push(where('personalEmail', '==', em));
+  });
+  empIdCandidates.forEach((eid) => {
+    clauses.push(where('empId', '==', eid));
   });
 
-  await Promise.all(lookupTasks);
+  if (clauses.length > 0) {
+    const queryOrMatches = async (collName: string) => {
+      try {
+        const coll = collection(dbInstance, collName);
+        const q = clauses.length === 1 ? query(coll, clauses[0]) : query(coll, or(...clauses));
+        const snap = await getDocs(q);
+        snap.forEach((docSnap) => addRef(collName, docSnap.id));
+      } catch (err) {
+        console.warn(`[userService] Deletion or() lookup ${collName} warning:`, err);
+      }
+    };
+    await Promise.all([
+      queryOrMatches(COLLECTIONS.EMPLOYEES),
+      queryOrMatches(COLLECTIONS.USERS)
+    ]);
+  }
 
   await Promise.all(
     Array.from(docRefsToDelete.values()).map(async (ref) => {
@@ -1005,4 +1009,477 @@ export async function deleteUserAndEmployeeRecord(
       }
     })
   );
+}
+
+export const OWNER_FALLBACK_NAME = 'Solarithm Owner';
+export const OWNER_FALLBACK_EMAIL = 'connect@solarithmdesign.com';
+
+export interface LinkedClientRecord {
+  id: string;
+  name: string;
+  raw: any;
+}
+
+export interface LinkedProjectRecord {
+  id: string;
+  srNo: string;
+  projectName: string;
+  role: 'sales' | 'designer' | 'both';
+  matchedTopLevelDesigner: boolean;
+  raw: any;
+}
+
+export interface EmployeeLinkedRecords {
+  clients: LinkedClientRecord[];
+  salesProjects: LinkedProjectRecord[];
+  designerProjects: LinkedProjectRecord[];
+  allMatchedProjects: LinkedProjectRecord[];
+}
+
+export interface ReassignEmployeeParams {
+  employee: any;
+  linkedRecords: EmployeeLinkedRecords;
+  replacementDesigner: { name: string; email: string };
+  actorEmail: string;
+  ownerName?: string;
+  ownerEmail?: string;
+}
+
+export interface ReassignEmployeeResult {
+  updatedClients: Array<{ id: string; patch: Record<string, any> }>;
+  updatedProjects: Array<{ id: string; patch: Record<string, any> }>;
+  counts: {
+    clientsTransferred: number;
+    salesProjectsTransferred: number;
+    designerProjectsReassigned: number;
+    totalProjectsUpdated: number;
+  };
+}
+
+interface IdentityMatchers {
+  emails: Set<string>;
+  empIds: Set<string>;
+  names: Set<string>;
+}
+
+function normalizeMatchToken(val: unknown): string {
+  if (typeof val !== 'string' && typeof val !== 'number') return '';
+  return String(val).trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function buildEmployeeIdentityMatchers(employee: any): IdentityMatchers {
+  const emails = new Set<string>();
+  const empIds = new Set<string>();
+  const names = new Set<string>();
+
+  if (!employee) return { emails, empIds, names };
+
+  [
+    employee.email,
+    employee.officialWorkEmail,
+    employee.workEmail,
+    employee.officialEmail,
+    employee.personalEmail,
+    employee.personalEmailAddress,
+    employee.authEmail
+  ].forEach((val) => {
+    const clean = normalizeMatchToken(val);
+    if (clean) emails.add(clean);
+  });
+
+  [employee.empId, employee.employeeId].forEach((val) => {
+    const clean = normalizeMatchToken(val);
+    if (clean) empIds.add(clean);
+  });
+
+  [employee.name, employee.displayName, employee.fullName, employee.employeeName].forEach((val) => {
+    const clean = normalizeMatchToken(val);
+    if (clean && clean.length >= 3) names.add(clean);
+  });
+
+  return { emails, empIds, names };
+}
+
+function valueMatchesEmployee(val: unknown, matchers: IdentityMatchers): boolean {
+  if (val === null || val === undefined) return false;
+  if (typeof val === 'string' || typeof val === 'number') {
+    const token = normalizeMatchToken(val);
+    if (!token) return false;
+    return matchers.emails.has(token) || matchers.empIds.has(token) || matchers.names.has(token);
+  }
+  if (typeof val === 'object' && !Array.isArray(val)) {
+    const obj = val as Record<string, unknown>;
+    return [
+      obj.email,
+      obj.designerEmail,
+      obj.assignedDesignerEmail,
+      obj.designerName,
+      obj.assignedDesignerName,
+      obj.name,
+      obj.assignedDesigner,
+      obj.designer,
+      obj.employeeId,
+      obj.designerEmployeeId,
+      obj.designerId
+    ].some((fieldVal) => valueMatchesEmployee(fieldVal, matchers));
+  }
+  return false;
+}
+
+function formatProjectSrNoLite(p: any): string {
+  const sr = p?.srNo ?? p?.serialNo ?? p?.projectCode ?? p?.code;
+  if (sr !== undefined && sr !== null && String(sr).trim() !== '') {
+    return String(sr).trim();
+  }
+  if (p?.id) {
+    return String(p.id).slice(0, 8).toUpperCase();
+  }
+  return '—';
+}
+
+function doesProjectMatchSales(proj: any, matchers: IdentityMatchers): boolean {
+  return [
+    proj?.salesPersonEmail,
+    proj?.salesEmail,
+    proj?.assignedSales,
+    proj?.salesPersonName,
+    proj?.salesPerson,
+    proj?.salesExecutive,
+    proj?.salesRep
+  ].some((val) => valueMatchesEmployee(val, matchers));
+}
+
+function doesProjectMatchTopLevelDesigner(proj: any, matchers: IdentityMatchers): boolean {
+  return [
+    proj?.designerEmail,
+    proj?.designer_email,
+    proj?.designerName,
+    proj?.assignedDesigner,
+    proj?.designer,
+    proj?.designerEmployeeId,
+    proj?.designerId
+  ].some((val) => valueMatchesEmployee(val, matchers));
+}
+
+function doesAssignedScopesMatch(assignedScopes: any, matchers: IdentityMatchers): boolean {
+  if (!assignedScopes || typeof assignedScopes !== 'object' || Array.isArray(assignedScopes)) {
+    return false;
+  }
+  return Object.values(assignedScopes).some((val) => valueMatchesEmployee(val, matchers));
+}
+
+function doesModulesMatch(modules: any, matchers: IdentityMatchers): boolean {
+  if (!Array.isArray(modules)) return false;
+  return modules.some((mod) => {
+    if (!mod || typeof mod !== 'object') return false;
+    return [
+      mod.assignedDesignerEmail,
+      mod.designerEmail,
+      mod.assignedDesignerName,
+      mod.designerName,
+      mod.assignedDesigner,
+      mod.designer,
+      mod.designerEmployeeId,
+      mod.designerId
+    ].some((val) => valueMatchesEmployee(val, matchers));
+  });
+}
+
+/**
+ * Scans Clients and Projects (preferring live Firestore reads with cache fallback)
+ * to identify every record linked to an employee being deleted.
+ */
+export async function findEmployeeLinkedRecords(
+  dbInstance: Firestore,
+  employee: any,
+  cachedClients: any[] = [],
+  cachedProjects: any[] = []
+): Promise<EmployeeLinkedRecords> {
+  const matchers = buildEmployeeIdentityMatchers(employee);
+
+  let clientDocs: any[] = cachedClients;
+  let projectDocs: any[] = cachedProjects;
+
+  try {
+    const snap = await getDocs(collection(dbInstance, COLLECTIONS.CLIENTS));
+    clientDocs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  } catch (err) {
+    console.warn('[userService] Failed live clients scan, using cached clients:', err);
+  }
+
+  try {
+    const snap = await getDocs(collection(dbInstance, COLLECTIONS.PROJECTS));
+    projectDocs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  } catch (err) {
+    console.warn('[userService] Failed live projects scan, using cached projects:', err);
+  }
+
+  const seenClients = new Set<string>();
+  const matchedClients: LinkedClientRecord[] = [];
+  for (const c of clientDocs) {
+    if (!c || !c.id || seenClients.has(c.id)) continue;
+    const isMatch = [
+      c.salesPersonEmail,
+      c.salesEmail,
+      c.assignedSales,
+      c.salesPersonName,
+      c.salesPerson,
+      c.registeredBy,
+      c.registeredByEmail
+    ].some((val) => valueMatchesEmployee(val, matchers));
+    if (isMatch) {
+      seenClients.add(c.id);
+      matchedClients.push({
+        id: c.id,
+        name: String(c.companyName || c.clientName || c.name || c.id).trim(),
+        raw: c
+      });
+    }
+  }
+
+  const seenProjects = new Set<string>();
+  const salesProjects: LinkedProjectRecord[] = [];
+  const designerProjects: LinkedProjectRecord[] = [];
+  const allMatchedProjects: LinkedProjectRecord[] = [];
+
+  for (const p of projectDocs) {
+    if (!p || !p.id || seenProjects.has(p.id)) continue;
+    const salesMatch = doesProjectMatchSales(p, matchers);
+    const topDesignerMatch = doesProjectMatchTopLevelDesigner(p, matchers);
+    const scopesMatch = doesAssignedScopesMatch(p.assignedScopes, matchers);
+    const modulesMatch = doesModulesMatch(p.modules, matchers);
+    const designerMatch = topDesignerMatch || scopesMatch || modulesMatch;
+
+    if (!salesMatch && !designerMatch) continue;
+    seenProjects.add(p.id);
+
+    const record: LinkedProjectRecord = {
+      id: p.id,
+      srNo: formatProjectSrNoLite(p),
+      projectName: String(p.projectName || p.name || p.clientName || 'Untitled Project').trim(),
+      role: salesMatch && designerMatch ? 'both' : salesMatch ? 'sales' : 'designer',
+      matchedTopLevelDesigner: topDesignerMatch,
+      raw: p
+    };
+
+    allMatchedProjects.push(record);
+    if (salesMatch) salesProjects.push(record);
+    if (designerMatch) designerProjects.push(record);
+  }
+
+  return {
+    clients: matchedClients,
+    salesProjects,
+    designerProjects,
+    allMatchedProjects
+  };
+}
+
+/**
+ * Transfers linked Clients and Sales Projects to Solarithm Owner and reassigns
+ * linked Designer Projects (including assignedScopes and modules[]) in chunked
+ * Firestore batches (<= 450 operations per batch), then logs the transfer to /auditLogs.
+ */
+export async function reassignEmployeeRecordsAndLog(
+  dbInstance: Firestore,
+  params: ReassignEmployeeParams
+): Promise<ReassignEmployeeResult> {
+  const {
+    employee,
+    linkedRecords,
+    replacementDesigner,
+    actorEmail,
+    ownerName = OWNER_FALLBACK_NAME,
+    ownerEmail = OWNER_FALLBACK_EMAIL
+  } = params;
+
+  const repName = String(replacementDesigner?.name || ownerName).trim() || ownerName;
+  const repEmail = String(replacementDesigner?.email || ownerEmail).trim().toLowerCase() || ownerEmail;
+  const matchers = buildEmployeeIdentityMatchers(employee);
+  const nowIso = new Date().toISOString();
+
+  const updatedClients: Array<{ id: string; patch: Record<string, any> }> = [];
+  const updatedProjects: Array<{ id: string; patch: Record<string, any> }> = [];
+
+  const MAX_OPS_PER_BATCH = 450;
+  let currentBatch = writeBatch(dbInstance);
+  let opCount = 0;
+
+  const commitBatchIfFull = async (force = false) => {
+    if (opCount === 0) return;
+    if (force || opCount >= MAX_OPS_PER_BATCH) {
+      await currentBatch.commit();
+      currentBatch = writeBatch(dbInstance);
+      opCount = 0;
+    }
+  };
+
+  // 1. Transfer Clients to Solarithm Owner
+  for (const clientRec of linkedRecords.clients) {
+    const patch: Record<string, any> = {
+      salesPersonName: ownerName,
+      salesPerson: ownerName,
+      salesPersonEmail: ownerEmail,
+      updatedAt: nowIso
+    };
+    const raw = clientRec.raw || {};
+    if (valueMatchesEmployee(raw.salesEmail, matchers)) patch.salesEmail = ownerEmail;
+    if (valueMatchesEmployee(raw.assignedSales, matchers)) patch.assignedSales = ownerEmail;
+    if (valueMatchesEmployee(raw.registeredByEmail, matchers)) patch.registeredByEmail = ownerEmail;
+    if (valueMatchesEmployee(raw.registeredBy, matchers)) {
+      patch.registeredBy = String(raw.registeredBy || '').includes('@') ? ownerEmail : ownerName;
+    }
+
+    currentBatch.update(doc(dbInstance, COLLECTIONS.CLIENTS, clientRec.id), sanitizeFirestorePayload(patch));
+    updatedClients.push({ id: clientRec.id, patch });
+    opCount += 1;
+    await commitBatchIfFull();
+  }
+
+  // 2. Transfer Sales & Designer Projects
+  for (const projRec of linkedRecords.allMatchedProjects) {
+    const raw = projRec.raw || {};
+    const patch: Record<string, any> = { updatedAt: nowIso };
+    let hasChanges = false;
+
+    if (projRec.role === 'sales' || projRec.role === 'both') {
+      patch.salesPersonName = ownerName;
+      patch.salesPerson = ownerName;
+      patch.salesPersonEmail = ownerEmail;
+      if (valueMatchesEmployee(raw.salesEmail, matchers)) patch.salesEmail = ownerEmail;
+      if (valueMatchesEmployee(raw.assignedSales, matchers)) patch.assignedSales = ownerEmail;
+      if (valueMatchesEmployee(raw.salesExecutive, matchers)) patch.salesExecutive = ownerName;
+      if (valueMatchesEmployee(raw.salesRep, matchers)) patch.salesRep = ownerName;
+      hasChanges = true;
+    }
+
+    if (projRec.role === 'designer' || projRec.role === 'both') {
+      if (projRec.matchedTopLevelDesigner) {
+        patch.designerName = repName;
+        patch.designerEmail = repEmail;
+        patch.assignedDesigner = repEmail;
+        if (valueMatchesEmployee(raw.designer, matchers)) {
+          patch.designer = String(raw.designer || '').includes('@') ? repEmail : repName;
+        }
+        if (valueMatchesEmployee(raw.designer_email, matchers)) patch.designer_email = repEmail;
+        if (valueMatchesEmployee(raw.designerEmployeeId, matchers)) patch.designerEmployeeId = '';
+        if (valueMatchesEmployee(raw.designerId, matchers)) patch.designerId = '';
+        hasChanges = true;
+      }
+
+      if (raw.assignedScopes && typeof raw.assignedScopes === 'object' && !Array.isArray(raw.assignedScopes)) {
+        let scopeChanged = false;
+        const nextScopes: Record<string, any> = { ...raw.assignedScopes };
+        for (const [scopeKey, scopeVal] of Object.entries(raw.assignedScopes)) {
+          if (!valueMatchesEmployee(scopeVal, matchers)) continue;
+          scopeChanged = true;
+          if (typeof scopeVal === 'string') {
+            nextScopes[scopeKey] = scopeVal.includes('@') ? repEmail : repName;
+          } else if (scopeVal && typeof scopeVal === 'object' && !Array.isArray(scopeVal)) {
+            const sv: Record<string, any> = { ...(scopeVal as Record<string, any>) };
+            if (valueMatchesEmployee(sv.email, matchers)) sv.email = repEmail;
+            if (valueMatchesEmployee(sv.designerEmail, matchers)) sv.designerEmail = repEmail;
+            if (valueMatchesEmployee(sv.assignedDesignerEmail, matchers)) sv.assignedDesignerEmail = repEmail;
+            if (valueMatchesEmployee(sv.designerName, matchers)) sv.designerName = repName;
+            if (valueMatchesEmployee(sv.assignedDesignerName, matchers)) sv.assignedDesignerName = repName;
+            if (valueMatchesEmployee(sv.name, matchers)) sv.name = repName;
+            if (valueMatchesEmployee(sv.assignedDesigner, matchers)) {
+              sv.assignedDesigner = String(sv.assignedDesigner || '').includes('@') ? repEmail : repName;
+            }
+            if (valueMatchesEmployee(sv.designer, matchers)) {
+              sv.designer = String(sv.designer || '').includes('@') ? repEmail : repName;
+            }
+            nextScopes[scopeKey] = sv;
+          }
+        }
+        if (scopeChanged) {
+          patch.assignedScopes = nextScopes;
+          hasChanges = true;
+        }
+      }
+
+      if (Array.isArray(raw.modules)) {
+        let modulesChanged = false;
+        const nextModules = raw.modules.map((mod: any) => {
+          if (!mod || typeof mod !== 'object') return mod;
+          const matchesMod = [
+            mod.assignedDesignerEmail,
+            mod.designerEmail,
+            mod.assignedDesignerName,
+            mod.designerName,
+            mod.assignedDesigner,
+            mod.designer,
+            mod.designerEmployeeId,
+            mod.designerId
+          ].some((v) => valueMatchesEmployee(v, matchers));
+          if (!matchesMod) return mod;
+
+          modulesChanged = true;
+          const nextMod: Record<string, any> = { ...mod };
+          if ('assignedDesignerEmail' in nextMod || valueMatchesEmployee(nextMod.assignedDesignerEmail, matchers)) {
+            nextMod.assignedDesignerEmail = repEmail;
+          }
+          if (valueMatchesEmployee(nextMod.designerEmail, matchers)) nextMod.designerEmail = repEmail;
+          if ('assignedDesignerName' in nextMod || valueMatchesEmployee(nextMod.assignedDesignerName, matchers)) {
+            nextMod.assignedDesignerName = repName;
+          }
+          if (valueMatchesEmployee(nextMod.designerName, matchers)) nextMod.designerName = repName;
+          if (valueMatchesEmployee(nextMod.assignedDesigner, matchers)) {
+            nextMod.assignedDesigner = String(nextMod.assignedDesigner || '').includes('@') ? repEmail : repName;
+          }
+          if (valueMatchesEmployee(nextMod.designer, matchers)) {
+            nextMod.designer = String(nextMod.designer || '').includes('@') ? repEmail : repName;
+          }
+          if (valueMatchesEmployee(nextMod.designerEmployeeId, matchers)) nextMod.designerEmployeeId = '';
+          if (valueMatchesEmployee(nextMod.designerId, matchers)) nextMod.designerId = '';
+          return nextMod;
+        });
+        if (modulesChanged) {
+          patch.modules = nextModules;
+          hasChanges = true;
+        }
+      }
+    }
+
+    if (!hasChanges) continue;
+
+    currentBatch.update(doc(dbInstance, COLLECTIONS.PROJECTS, projRec.id), sanitizeFirestorePayload(patch));
+    updatedProjects.push({ id: projRec.id, patch });
+    opCount += 1;
+    await commitBatchIfFull();
+  }
+
+  await commitBatchIfFull(true);
+
+  const counts = {
+    clientsTransferred: updatedClients.length,
+    salesProjectsTransferred: linkedRecords.salesProjects.length,
+    designerProjectsReassigned: linkedRecords.designerProjects.length,
+    totalProjectsUpdated: updatedProjects.length
+  };
+
+  try {
+    await addDoc(collection(dbInstance, COLLECTIONS.AUDIT_LOGS), {
+      action: 'EMPLOYEE_DELETED_AND_REASSIGNED',
+      target: employee?.empId || employee?.employeeId || employee?.id || employee?.email || 'unknown',
+      actor: actorEmail || ownerEmail,
+      timestamp: nowIso,
+      details: {
+        deletedEmployeeName: employee?.name || '',
+        deletedEmployeeEmail: employee?.email || '',
+        deletedEmployeeId: employee?.empId || employee?.employeeId || '',
+        ownerTransferTarget: { name: ownerName, email: ownerEmail },
+        designerReplacementTarget: { name: repName, email: repEmail },
+        counts
+      }
+    });
+  } catch (err) {
+    console.warn('[userService] Failed writing reassignment audit log:', err);
+  }
+
+  return {
+    updatedClients,
+    updatedProjects,
+    counts
+  };
 }

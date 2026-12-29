@@ -1,23 +1,35 @@
 'use client';
 
 import React, { createContext, useContext, useState, useCallback, useMemo } from 'react';
-import { 
-  DepartmentDocument, 
-  AppDocument, 
-  ClientDocument, 
-  EmployeeDocument, 
-  ScopeDocument 
+import {
+  DepartmentDocument,
+  AppDocument,
+  ClientDocument,
+  EmployeeDocument,
+  ScopeDocument,
+  ProposalDocument,
+  PackagePlanDocument
 } from '@/src/config/schema';
 
-export type CacheKey = 'departments' | 'employees' | 'clients' | 'scopes' | 'apps';
+export type CacheKey =
+  | 'departments'
+  | 'employees'
+  | 'clients'
+  | 'scopes'
+  | 'apps'
+  | 'projects'
+  | 'pricingRules'
+  | 'commissionRules'
+  | 'pricingCategories'
+  | 'proposals'
+  | 'packagePlans'
+  | 'changeRequests'
+  | 'passwordApprovals'
+  | 'salaryHistory'
+  | 'operationalExpenses'
+  | 'operationalIncomes';
 
-export interface DataCacheTimestamps {
-  departments?: number;
-  employees?: number;
-  clients?: number;
-  scopes?: number;
-  apps?: number;
-}
+export type DataCacheTimestamps = Partial<Record<CacheKey, number>>;
 
 export interface DataCacheContextType {
   // In-memory data states
@@ -26,6 +38,17 @@ export interface DataCacheContextType {
   clients: ClientDocument[] | null;
   scopes: ScopeDocument[] | null;
   apps: AppDocument[] | null;
+  projects: any[] | null;
+  pricingRules: any[] | null;
+  commissionRules: any[] | null;
+  pricingCategories: any[] | null;
+  proposals: ProposalDocument[] | null;
+  packagePlans: PackagePlanDocument[] | null;
+  changeRequests: any[] | null;
+  passwordApprovals: any[] | null;
+  salaryHistory: any[] | null;
+  operationalExpenses: any[] | null;
+  operationalIncomes: any[] | null;
 
   // Setters
   setCachedDepartments: React.Dispatch<React.SetStateAction<DepartmentDocument[] | null>>;
@@ -33,6 +56,17 @@ export interface DataCacheContextType {
   setCachedClients: React.Dispatch<React.SetStateAction<ClientDocument[] | null>>;
   setCachedScopes: React.Dispatch<React.SetStateAction<ScopeDocument[] | null>>;
   setCachedApps: React.Dispatch<React.SetStateAction<AppDocument[] | null>>;
+  setCachedProjects: React.Dispatch<React.SetStateAction<any[] | null>>;
+  setCachedPricingRules: React.Dispatch<React.SetStateAction<any[] | null>>;
+  setCachedCommissionRules: React.Dispatch<React.SetStateAction<any[] | null>>;
+  setCachedPricingCategories: React.Dispatch<React.SetStateAction<any[] | null>>;
+  setCachedProposals: React.Dispatch<React.SetStateAction<ProposalDocument[] | null>>;
+  setCachedPackagePlans: React.Dispatch<React.SetStateAction<PackagePlanDocument[] | null>>;
+  setCachedChangeRequests: React.Dispatch<React.SetStateAction<any[] | null>>;
+  setCachedPasswordApprovals: React.Dispatch<React.SetStateAction<any[] | null>>;
+  setCachedSalaryHistory: React.Dispatch<React.SetStateAction<any[] | null>>;
+  setCachedOperationalExpenses: React.Dispatch<React.SetStateAction<any[] | null>>;
+  setCachedOperationalIncomes: React.Dispatch<React.SetStateAction<any[] | null>>;
 
   // Invalidation
   invalidateCache: (key?: CacheKey | 'all') => void;
@@ -76,6 +110,17 @@ export function DataCacheProvider({
   const [clients, setClientsState] = useState<ClientDocument[] | null>(initialClients);
   const [scopes, setScopesState] = useState<ScopeDocument[] | null>(initialScopes);
   const [apps, setAppsState] = useState<AppDocument[] | null>(initialApps);
+  const [projects, setProjectsState] = useState<any[] | null>(null);
+  const [pricingRules, setPricingRulesState] = useState<any[] | null>(null);
+  const [commissionRules, setCommissionRulesState] = useState<any[] | null>(null);
+  const [pricingCategories, setPricingCategoriesState] = useState<any[] | null>(null);
+  const [proposals, setProposalsState] = useState<ProposalDocument[] | null>(null);
+  const [packagePlans, setPackagePlansState] = useState<PackagePlanDocument[] | null>(null);
+  const [changeRequests, setChangeRequestsState] = useState<any[] | null>(null);
+  const [passwordApprovals, setPasswordApprovalsState] = useState<any[] | null>(null);
+  const [salaryHistory, setSalaryHistoryState] = useState<any[] | null>(null);
+  const [operationalExpenses, setOperationalExpensesState] = useState<any[] | null>(null);
+  const [operationalIncomes, setOperationalIncomesState] = useState<any[] | null>(null);
 
   const [lastUpdated, setLastUpdated] = useState<DataCacheTimestamps>(() => ({
     departments: initialDepartments ? Date.now() : undefined,
@@ -85,43 +130,37 @@ export function DataCacheProvider({
     apps: initialApps ? Date.now() : undefined
   }));
 
-  // Wrapped setters that update timestamp markers cleanly outside updater functions
-  const setCachedDepartments: React.Dispatch<React.SetStateAction<DepartmentDocument[] | null>> = useCallback((action) => {
-    setDepartmentsState(action);
-    if (action !== null) {
-      setLastUpdated((ts) => ({ ...ts, departments: Date.now() }));
-    }
-  }, []);
+  const makeSetter = useCallback(
+    <T,>(
+      setter: React.Dispatch<React.SetStateAction<T | null>>,
+      key: CacheKey
+    ): React.Dispatch<React.SetStateAction<T | null>> =>
+      (action) => {
+        setter(action);
+        if (action !== null) {
+          setLastUpdated((ts) => ({ ...ts, [key]: Date.now() }));
+        }
+      },
+    []
+  );
 
-  const setCachedEmployees: React.Dispatch<React.SetStateAction<EmployeeDocument[] | null>> = useCallback((action) => {
-    setEmployeesState(action);
-    if (action !== null) {
-      setLastUpdated((ts) => ({ ...ts, employees: Date.now() }));
-    }
-  }, []);
+  const setCachedDepartments = useMemo(() => makeSetter(setDepartmentsState, 'departments'), [makeSetter]);
+  const setCachedEmployees = useMemo(() => makeSetter(setEmployeesState, 'employees'), [makeSetter]);
+  const setCachedClients = useMemo(() => makeSetter(setClientsState, 'clients'), [makeSetter]);
+  const setCachedScopes = useMemo(() => makeSetter(setScopesState, 'scopes'), [makeSetter]);
+  const setCachedApps = useMemo(() => makeSetter(setAppsState, 'apps'), [makeSetter]);
+  const setCachedProjects = useMemo(() => makeSetter(setProjectsState, 'projects'), [makeSetter]);
+  const setCachedPricingRules = useMemo(() => makeSetter(setPricingRulesState, 'pricingRules'), [makeSetter]);
+  const setCachedCommissionRules = useMemo(() => makeSetter(setCommissionRulesState, 'commissionRules'), [makeSetter]);
+  const setCachedPricingCategories = useMemo(() => makeSetter(setPricingCategoriesState, 'pricingCategories'), [makeSetter]);
+  const setCachedProposals = useMemo(() => makeSetter(setProposalsState, 'proposals'), [makeSetter]);
+  const setCachedPackagePlans = useMemo(() => makeSetter(setPackagePlansState, 'packagePlans'), [makeSetter]);
+  const setCachedChangeRequests = useMemo(() => makeSetter(setChangeRequestsState, 'changeRequests'), [makeSetter]);
+  const setCachedPasswordApprovals = useMemo(() => makeSetter(setPasswordApprovalsState, 'passwordApprovals'), [makeSetter]);
+  const setCachedSalaryHistory = useMemo(() => makeSetter(setSalaryHistoryState, 'salaryHistory'), [makeSetter]);
+  const setCachedOperationalExpenses = useMemo(() => makeSetter(setOperationalExpensesState, 'operationalExpenses'), [makeSetter]);
+  const setCachedOperationalIncomes = useMemo(() => makeSetter(setOperationalIncomesState, 'operationalIncomes'), [makeSetter]);
 
-  const setCachedClients: React.Dispatch<React.SetStateAction<ClientDocument[] | null>> = useCallback((action) => {
-    setClientsState(action);
-    if (action !== null) {
-      setLastUpdated((ts) => ({ ...ts, clients: Date.now() }));
-    }
-  }, []);
-
-  const setCachedScopes: React.Dispatch<React.SetStateAction<ScopeDocument[] | null>> = useCallback((action) => {
-    setScopesState(action);
-    if (action !== null) {
-      setLastUpdated((ts) => ({ ...ts, scopes: Date.now() }));
-    }
-  }, []);
-
-  const setCachedApps: React.Dispatch<React.SetStateAction<AppDocument[] | null>> = useCallback((action) => {
-    setAppsState(action);
-    if (action !== null) {
-      setLastUpdated((ts) => ({ ...ts, apps: Date.now() }));
-    }
-  }, []);
-
-  // Invalidate specific cache item or everything
   const invalidateCache = useCallback((key?: CacheKey | 'all') => {
     if (!key || key === 'all') {
       setDepartmentsState(null);
@@ -129,156 +168,215 @@ export function DataCacheProvider({
       setClientsState(null);
       setScopesState(null);
       setAppsState(null);
+      setProjectsState(null);
+      setPricingRulesState(null);
+      setCommissionRulesState(null);
+      setPricingCategoriesState(null);
+      setProposalsState(null);
+      setPackagePlansState(null);
+      setChangeRequestsState(null);
+      setPasswordApprovalsState(null);
+      setSalaryHistoryState(null);
+      setOperationalExpensesState(null);
+      setOperationalIncomesState(null);
       setLastUpdated({});
       return;
     }
 
-    switch (key) {
-      case 'departments':
-        setDepartmentsState(null);
-        setLastUpdated((ts) => {
-          const clone = { ...ts };
-          delete clone.departments;
-          return clone;
-        });
-        break;
-      case 'employees':
-        setEmployeesState(null);
-        setLastUpdated((ts) => {
-          const clone = { ...ts };
-          delete clone.employees;
-          return clone;
-        });
-        break;
-      case 'clients':
-        setClientsState(null);
-        setLastUpdated((ts) => {
-          const clone = { ...ts };
-          delete clone.clients;
-          return clone;
-        });
-        break;
-      case 'scopes':
-        setScopesState(null);
-        setLastUpdated((ts) => {
-          const clone = { ...ts };
-          delete clone.scopes;
-          return clone;
-        });
-        break;
-      case 'apps':
-        setAppsState(null);
-        setLastUpdated((ts) => {
-          const clone = { ...ts };
-          delete clone.apps;
-          return clone;
-        });
-        break;
-    }
+    const setterMap: Record<CacheKey, React.Dispatch<React.SetStateAction<any>>> = {
+      departments: setDepartmentsState,
+      employees: setEmployeesState,
+      clients: setClientsState,
+      scopes: setScopesState,
+      apps: setAppsState,
+      projects: setProjectsState,
+      pricingRules: setPricingRulesState,
+      commissionRules: setCommissionRulesState,
+      pricingCategories: setPricingCategoriesState,
+      proposals: setProposalsState,
+      packagePlans: setPackagePlansState,
+      changeRequests: setChangeRequestsState,
+      passwordApprovals: setPasswordApprovalsState,
+      salaryHistory: setSalaryHistoryState,
+      operationalExpenses: setOperationalExpensesState,
+      operationalIncomes: setOperationalIncomesState
+    };
+
+    setterMap[key]?.(null);
+    setLastUpdated((ts) => {
+      const clone = { ...ts };
+      delete clone[key];
+      return clone;
+    });
   }, []);
 
-  // Staleness check
-  const isCacheStale = useCallback((key: CacheKey, maxAgeMs = DEFAULT_CACHE_TTL_MS): boolean => {
-    const timestamp = lastUpdated[key];
-    if (!timestamp) return true;
-    return Date.now() - timestamp > maxAgeMs;
-  }, [lastUpdated]);
+  const isCacheStale = useCallback(
+    (key: CacheKey, maxAgeMs = DEFAULT_CACHE_TTL_MS): boolean => {
+      const timestamp = lastUpdated[key];
+      if (!timestamp) return true;
+      return Date.now() - timestamp > maxAgeMs;
+    },
+    [lastUpdated]
+  );
 
   // Fast In-Memory Lookups
-  const getDepartmentById = useCallback((idOrCode: string): DepartmentDocument | undefined => {
-    if (!departments || !idOrCode) return undefined;
-    const search = idOrCode.toLowerCase().trim();
-    return departments.find((d) => 
-      (d.id && d.id.toLowerCase() === search) || 
-      (d.code && d.code.toLowerCase() === search) ||
-      (d.name && d.name.toLowerCase() === search)
-    );
-  }, [departments]);
-
-  const getEmployeeById = useCallback((idOrEmail: string): EmployeeDocument | undefined => {
-    if (!employees || !idOrEmail) return undefined;
-    const search = idOrEmail.toLowerCase().trim();
-    return employees.find((e) => 
-      (e.id && e.id.toLowerCase() === search) ||
-      (e.email && e.email.toLowerCase() === search) ||
-      (e.employeeId && e.employeeId.toLowerCase() === search) ||
-      (e.empId && e.empId.toLowerCase() === search)
-    );
-  }, [employees]);
-
-  const getClientById = useCallback((id: string): ClientDocument | undefined => {
-    if (!clients || !id) return undefined;
-    const search = id.toLowerCase().trim();
-    return clients.find((c) => 
-      (c.id && c.id.toLowerCase() === search) ||
-      (c.companyName && c.companyName.toLowerCase() === search)
-    );
-  }, [clients]);
-
-  const getScopeById = useCallback((idOrName: string): ScopeDocument | undefined => {
-    if (!scopes || !idOrName) return undefined;
-    const search = idOrName.toLowerCase().trim();
-    return scopes.find((s) => 
-      (s.id && s.id.toLowerCase() === search) ||
-      (s.name && s.name.toLowerCase() === search)
-    );
-  }, [scopes]);
-
-  const getAppById = useCallback((idOrAppId: string): AppDocument | undefined => {
-    if (!apps || !idOrAppId) return undefined;
-    const search = idOrAppId.toLowerCase().trim();
-    return apps.find((a) => 
-      (a.id && a.id.toLowerCase() === search) ||
-      (a.appId && a.appId.toLowerCase() === search) ||
-      (a.appName && a.appName.toLowerCase() === search)
-    );
-  }, [apps]);
-
-  const value = useMemo<DataCacheContextType>(() => ({
-    departments,
-    employees,
-    clients,
-    scopes,
-    apps,
-    setCachedDepartments,
-    setCachedEmployees,
-    setCachedClients,
-    setCachedScopes,
-    setCachedApps,
-    invalidateCache,
-    lastUpdated,
-    isCacheStale,
-    getDepartmentById,
-    getEmployeeById,
-    getClientById,
-    getScopeById,
-    getAppById
-  }), [
-    departments,
-    employees,
-    clients,
-    scopes,
-    apps,
-    setCachedDepartments,
-    setCachedEmployees,
-    setCachedClients,
-    setCachedScopes,
-    setCachedApps,
-    invalidateCache,
-    lastUpdated,
-    isCacheStale,
-    getDepartmentById,
-    getEmployeeById,
-    getClientById,
-    getScopeById,
-    getAppById
-  ]);
-
-  return (
-    <DataCacheContext.Provider value={value}>
-      {children}
-    </DataCacheContext.Provider>
+  const getDepartmentById = useCallback(
+    (idOrCode: string): DepartmentDocument | undefined => {
+      if (!departments || !idOrCode) return undefined;
+      const search = idOrCode.toLowerCase().trim();
+      return departments.find(
+        (d) =>
+          (d.id && d.id.toLowerCase() === search) ||
+          (d.code && d.code.toLowerCase() === search) ||
+          (d.name && d.name.toLowerCase() === search)
+      );
+    },
+    [departments]
   );
+
+  const getEmployeeById = useCallback(
+    (idOrEmail: string): EmployeeDocument | undefined => {
+      if (!employees || !idOrEmail) return undefined;
+      const search = idOrEmail.toLowerCase().trim();
+      return employees.find(
+        (e) =>
+          (e.id && e.id.toLowerCase() === search) ||
+          (e.email && e.email.toLowerCase() === search) ||
+          (e.employeeId && e.employeeId.toLowerCase() === search) ||
+          (e.empId && e.empId.toLowerCase() === search)
+      );
+    },
+    [employees]
+  );
+
+  const getClientById = useCallback(
+    (id: string): ClientDocument | undefined => {
+      if (!clients || !id) return undefined;
+      const search = id.toLowerCase().trim();
+      return clients.find(
+        (c) =>
+          (c.id && c.id.toLowerCase() === search) ||
+          (c.companyName && c.companyName.toLowerCase() === search)
+      );
+    },
+    [clients]
+  );
+
+  const getScopeById = useCallback(
+    (idOrName: string): ScopeDocument | undefined => {
+      if (!scopes || !idOrName) return undefined;
+      const search = idOrName.toLowerCase().trim();
+      return scopes.find(
+        (s) =>
+          (s.id && s.id.toLowerCase() === search) ||
+          (s.name && s.name.toLowerCase() === search)
+      );
+    },
+    [scopes]
+  );
+
+  const getAppById = useCallback(
+    (idOrAppId: string): AppDocument | undefined => {
+      if (!apps || !idOrAppId) return undefined;
+      const search = idOrAppId.toLowerCase().trim();
+      return apps.find(
+        (a) =>
+          (a.id && a.id.toLowerCase() === search) ||
+          (a.appId && a.appId.toLowerCase() === search) ||
+          (a.appName && a.appName.toLowerCase() === search)
+      );
+    },
+    [apps]
+  );
+
+  const value = useMemo<DataCacheContextType>(
+    () => ({
+      departments,
+      employees,
+      clients,
+      scopes,
+      apps,
+      projects,
+      pricingRules,
+      commissionRules,
+      pricingCategories,
+      proposals,
+      packagePlans,
+      changeRequests,
+      passwordApprovals,
+      salaryHistory,
+      operationalExpenses,
+      operationalIncomes,
+      setCachedDepartments,
+      setCachedEmployees,
+      setCachedClients,
+      setCachedScopes,
+      setCachedApps,
+      setCachedProjects,
+      setCachedPricingRules,
+      setCachedCommissionRules,
+      setCachedPricingCategories,
+      setCachedProposals,
+      setCachedPackagePlans,
+      setCachedChangeRequests,
+      setCachedPasswordApprovals,
+      setCachedSalaryHistory,
+      setCachedOperationalExpenses,
+      setCachedOperationalIncomes,
+      invalidateCache,
+      lastUpdated,
+      isCacheStale,
+      getDepartmentById,
+      getEmployeeById,
+      getClientById,
+      getScopeById,
+      getAppById
+    }),
+    [
+      departments,
+      employees,
+      clients,
+      scopes,
+      apps,
+      projects,
+      pricingRules,
+      commissionRules,
+      pricingCategories,
+      proposals,
+      packagePlans,
+      changeRequests,
+      passwordApprovals,
+      salaryHistory,
+      operationalExpenses,
+      operationalIncomes,
+      setCachedDepartments,
+      setCachedEmployees,
+      setCachedClients,
+      setCachedScopes,
+      setCachedApps,
+      setCachedProjects,
+      setCachedPricingRules,
+      setCachedCommissionRules,
+      setCachedPricingCategories,
+      setCachedProposals,
+      setCachedPackagePlans,
+      setCachedChangeRequests,
+      setCachedPasswordApprovals,
+      setCachedSalaryHistory,
+      setCachedOperationalExpenses,
+      setCachedOperationalIncomes,
+      invalidateCache,
+      lastUpdated,
+      isCacheStale,
+      getDepartmentById,
+      getEmployeeById,
+      getClientById,
+      getScopeById,
+      getAppById
+    ]
+  );
+
+  return <DataCacheContext.Provider value={value}>{children}</DataCacheContext.Provider>;
 }
 
 export function useDataCache(): DataCacheContextType {

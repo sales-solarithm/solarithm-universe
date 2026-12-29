@@ -168,10 +168,10 @@ export function CommercialHub({
       {/* Sub-Tab Module Workspace (only mount active sub-tab) */}
       <div className="transition-all duration-200">
         {activeSubTab === 'pricing' && <ClientPricingMatrix pricingRules={pricingRules} />}
-        {activeSubTab === 'commissions' && <CommissionMatrix />}
+        {activeSubTab === 'commissions' && <CommissionMatrix commissionRules={commissionRules} />}
         {activeSubTab === 'packages' && <PackagePlansMatrix />}
-        {activeSubTab === 'scopes' && <ScopeOfWorkManager />}
-        {activeSubTab === 'proposals' && <ProposalManager />}
+        {activeSubTab === 'scopes' && <ScopeOfWorkManager pricingRules={pricingRules} />}
+        {activeSubTab === 'proposals' && <ProposalManager proposals={proposals} />}
       </div>
     </div>
   );

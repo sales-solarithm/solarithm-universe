@@ -337,8 +337,15 @@ export default function AppRegistryTab({
     }
   }, [notification]);
 
-  // 1. Live Firestore Listener for registered apps with LocalStorage fallback
+  // 1. Reuse cachedApps from Universe SSOT; attach fallback listener only when cache is cold
   useEffect(() => {
+    if (cachedApps !== null) {
+      const normalized = cachedApps.filter(Boolean).map((item) => normalizeAppDoc(item));
+      setApps(normalized);
+      setLoading(false);
+      return;
+    }
+
     setLoading(true);
     let unsubscribe: (() => void) | undefined;
     try {
@@ -381,7 +388,7 @@ export default function AppRegistryTab({
     return () => {
       if (unsubscribe) unsubscribe();
     };
-  }, [setCachedApps]);
+  }, [cachedApps, setCachedApps]);
 
   // 2. Fetch/listen to employees & users if not passed in props
   useEffect(() => {

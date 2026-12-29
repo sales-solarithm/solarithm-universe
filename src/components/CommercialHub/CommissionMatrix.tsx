@@ -39,6 +39,7 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { FALLBACK_SCOPES, STANDARD_CATEGORIES } from './ClientPricingMatrix';
+import { useDataCache } from '@/src/components/DataCacheContext';
 
 // Default 12 slabs for Designer and Sales commissions
 export const DEFAULT_DESIGNER_COMMISSION_SLABS: CapacityRow[] = [
@@ -71,16 +72,33 @@ export const DEFAULT_SALES_COMMISSION_SLABS: CapacityRow[] = [
   { capacityRange: 'ABOVE 5 MW', unit: 'MW', price: 3500, priceType: 'Per MW' }
 ];
 
-export function CommissionMatrix() {
+export interface CommissionMatrixProps {
+  commissionRules?: any[];
+}
+
+export function CommissionMatrix({ commissionRules: externalCommissionRules }: CommissionMatrixProps = {}) {
+  const {
+    scopes: cachedScopes,
+    commissionRules: cachedCommissionRules,
+    setCachedScopes,
+    setCachedCommissionRules
+  } = useDataCache();
+  const seedCommissionRules =
+    (externalCommissionRules && externalCommissionRules.length > 0
+      ? externalCommissionRules
+      : cachedCommissionRules) || [];
+
   const [role, setRole] = useState<'Designer' | 'Sales'>('Designer');
-  const [scopes, setScopes] = useState<ScopeDocument[]>(FALLBACK_SCOPES as ScopeDocument[]);
+  const [scopes, setScopes] = useState<ScopeDocument[]>(() =>
+    cachedScopes && cachedScopes.length > 0 ? cachedScopes : (FALLBACK_SCOPES as ScopeDocument[])
+  );
   const [selectedScopeName, setSelectedScopeName] = useState<string>('PRE DESIGN');
   const [selectedSubService, setSelectedSubService] = useState<string>('Standard');
   const [maxCommissionCap, setMaxCommissionCap] = useState<number>(50000);
   const [slabs, setSlabs] = useState<CapacityRow[]>(DEFAULT_DESIGNER_COMMISSION_SLABS);
 
-  const [allCommissionRules, setAllCommissionRules] = useState<any[]>([]);
-  const [isLoadingRules, setIsLoadingRules] = useState<boolean>(true);
+  const [allCommissionRules, setAllCommissionRules] = useState<any[]>(seedCommissionRules);
+  const [isLoadingRules, setIsLoadingRules] = useState<boolean>(seedCommissionRules.length === 0 && cachedCommissionRules === null);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [statusNotice, setStatusNotice] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
 
@@ -97,8 +115,26 @@ export function CommissionMatrix() {
   const [simCapacity, setSimCapacity] = useState<number>(150);
   const [simUnit, setSimUnit] = useState<'KW' | 'MW'>('KW');
 
-  // 1. Listen to Scopes
+  // 1. Sync Scopes from DataCacheContext SSOT (attach fallback listener only when cache is cold)
   useEffect(() => {
+    if (cachedScopes !== null) {
+      if (cachedScopes.length > 0) {
+        const loaded: ScopeDocument[] = (cachedScopes as any[]).map((d) => ({
+          id: d.id,
+          name: d.name || d.id,
+          hasSubServices: Boolean(d.hasSubServices),
+          subServices: Array.isArray(d.subServices) ? d.subServices : [],
+          createdAt: d.createdAt
+        }));
+        setScopes(loaded);
+        setSelectedScopeName((prev) =>
+          loaded.some((s) => s.name.toUpperCase() === prev.toUpperCase()) ? prev : loaded[0].name
+        );
+      }
+      return;
+    }
+
+    if (!db) return;
     const unsub = onSnapshot(
       collection(db, COLLECTIONS.SCOPES),
       (snap) => {
@@ -111,6 +147,7 @@ export function CommissionMatrix() {
             createdAt: d.data().createdAt
           }));
           setScopes(loaded);
+          setCachedScopes(loaded);
           setSelectedScopeName((prev) =>
             loaded.some((s) => s.name.toUpperCase() === prev.toUpperCase()) ? prev : loaded[0].name
           );
@@ -122,15 +159,31 @@ export function CommissionMatrix() {
       }
     );
     return () => unsub();
-  }, []);
+  }, [cachedScopes, setCachedScopes]);
 
-  // 2. Listen to Commission Rules
+  // 2. Sync Commission Rules from DataCacheContext / props (attach fallback listener only when cache is cold)
   useEffect(() => {
+    if (cachedCommissionRules !== null) {
+      setAllCommissionRules(cachedCommissionRules);
+      setIsLoadingRules(false);
+      return;
+    }
+    if (externalCommissionRules && externalCommissionRules.length > 0) {
+      setAllCommissionRules(externalCommissionRules);
+      setCachedCommissionRules(externalCommissionRules);
+      setIsLoadingRules(false);
+      return;
+    }
+    if (!db) {
+      setIsLoadingRules(false);
+      return;
+    }
     const unsub = onSnapshot(
       collection(db, COLLECTIONS.COMMISSION_RULES),
       (snap) => {
         const rules = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
         setAllCommissionRules(rules);
+        setCachedCommissionRules(rules);
         setIsLoadingRules(false);
       },
       (err) => {
@@ -139,7 +192,7 @@ export function CommissionMatrix() {
       }
     );
     return () => unsub();
-  }, []);
+  }, [cachedCommissionRules, externalCommissionRules, setCachedCommissionRules]);
 
   const currentScopeObj = useMemo(() => {
     return scopes.find((s) => s.name.toUpperCase() === selectedScopeName.toUpperCase()) || scopes[0];

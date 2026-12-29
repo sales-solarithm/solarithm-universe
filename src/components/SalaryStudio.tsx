@@ -24,6 +24,7 @@ import {
   RotateCcw
 } from 'lucide-react';
 import SearchableSelect from './SearchableSelect';
+import { useDebounce } from '@/src/hooks/useDebounce';
 import { jsPDF } from 'jspdf';
 import { safeHtml2Canvas } from '@/src/lib/pdfColorSanitizer';
 import { useCompanySettings } from '@/src/lib/useCompanySettings';
@@ -229,6 +230,7 @@ interface SalaryStudioProps {
   commissionRules?: any[];
   invoices?: any[];
   clients?: any[];
+  externalSalaryHistory?: SalarySlipRecord[];
   onNavigateToGlobalSettings?: () => void;
 }
 
@@ -765,6 +767,7 @@ export default function SalaryStudio({
   commissionRules: externalCommissionRules = [],
   invoices: externalInvoices = [],
   clients: externalClients = [],
+  externalSalaryHistory,
   onNavigateToGlobalSettings
 }: SalaryStudioProps) {
   const { companySettings } = useCompanySettings();
@@ -924,14 +927,46 @@ export default function SalaryStudio({
     }
   };
 
-  // PART 2: Live Salary History & Slips Listeners with Initial Auth Verification & Collection Parity
+  // Sync from externalSalaryHistory SSOT when supplied by parent (eliminates duplicate Firestore listeners)
   useEffect(() => {
+    if (externalSalaryHistory === undefined) return;
+    const list = [...externalSalaryHistory].sort((a, b) => {
+      const tA = new Date(a.generated || a.paymentDate || 0).getTime();
+      const tB = new Date(b.generated || b.paymentDate || 0).getTime();
+      return tB - tA;
+    });
+    setHistory(list);
+    persistHistoryToLocalStorage(list);
+  }, [externalSalaryHistory]);
+
+  // PART 2: Live Salary History & Slips Listeners (only attached when standalone without externalSalaryHistory)
+  useEffect(() => {
+    if (!db) return;
+
+    if (auth?.currentUser) {
+      getDoc(doc(db, 'metadata', 'counters'))
+        .then((counterSnap) => {
+          if (counterSnap.exists()) {
+            const cData = counterSnap.data();
+            if (cData && typeof cData.salarySlipCounter === 'number' && typeof window !== 'undefined') {
+              localStorage.setItem(SALARY_STORAGE_KEYS.counter, String(cData.salarySlipCounter));
+            }
+          }
+        })
+        .catch((cErr) => {
+          console.warn('[SalaryStudio] Counter fetch warning:', cErr);
+        });
+    }
+
+    if (externalSalaryHistory !== undefined) {
+      return;
+    }
+
     let isMounted = true;
     let unsubSlips: (() => void) | null = null;
     let unsubHistory: (() => void) | null = null;
 
     const setupSalaryListeners = () => {
-      // 1. If auth.currentUser is null while auth is initializing, do not attach snapshot listeners until session is verified
       if (!auth?.currentUser || !db) return;
 
       const historyMap = new Map<string, SalarySlipRecord>();
@@ -953,7 +988,6 @@ export default function SalaryStudio({
         persistHistoryToLocalStorage(list);
       };
 
-      // 2. Attach error callback on /salaryHistory listener
       try {
         unsubHistory = onSnapshot(
           collection(db, 'salaryHistory'),
@@ -974,7 +1008,6 @@ export default function SalaryStudio({
         console.warn('Salary listener handled:', err?.message);
       }
 
-      // 3. Collection parity: check both /salarySlips and /salaryHistory so saved records load without permission errors
       try {
         unsubSlips = onSnapshot(
           collection(db, 'salarySlips'),
@@ -994,25 +1027,8 @@ export default function SalaryStudio({
       } catch (err: any) {
         console.warn('Salary listener handled:', err?.message);
       }
-
-      // Synchronize numbering counter from /metadata/counters
-      getDoc(doc(db, 'metadata', 'counters'))
-        .then((counterSnap) => {
-          if (counterSnap.exists()) {
-            const cData = counterSnap.data();
-            if (cData && typeof cData.salarySlipCounter === 'number') {
-              if (typeof window !== 'undefined') {
-                localStorage.setItem(SALARY_STORAGE_KEYS.counter, String(cData.salarySlipCounter));
-              }
-            }
-          }
-        })
-        .catch((cErr) => {
-          console.warn('[SalaryStudio] Counter fetch warning:', cErr);
-        });
     };
 
-    // Verify user session before attaching listeners
     if (auth) {
       if (auth.currentUser) {
         setupSalaryListeners();
@@ -1041,7 +1057,7 @@ export default function SalaryStudio({
       if (unsubHistory) unsubHistory();
       if (unsubSlips) unsubSlips();
     };
-  }, []);
+  }, [externalSalaryHistory === undefined]);
 
   const [selectedEmpId, setSelectedEmpId] = useState<string>(() => {
     if (typeof window !== 'undefined') {
@@ -1188,7 +1204,8 @@ export default function SalaryStudio({
   );
 
   useEffect(() => {
-    if (typeof window !== 'undefined') {
+    if (typeof window === 'undefined') return;
+    const timer = setTimeout(() => {
       const draft = {
         selectedEmpId,
         genMonth,
@@ -1200,7 +1217,8 @@ export default function SalaryStudio({
         paymentDetails
       };
       localStorage.setItem(SALARY_STORAGE_KEYS.draft, JSON.stringify(draft));
-    }
+    }, 400);
+    return () => clearTimeout(timer);
   }, [selectedEmpId, genMonth, genFY, genPayDate, attendance, additionalEarnings, deductions, paymentDetails]);
 
   const currentEmployee = useMemo<EmployeeRecord | null>(() => {
@@ -1319,12 +1337,20 @@ export default function SalaryStudio({
     return { finalizedProjectIds, slipNoByProjectKey, currentSlipNo };
   }, [history, currentEmployee, genMonth, genFY]);
 
+  const overrideKeySignature = useMemo(
+    () => Object.keys(incentiveOverrides).sort().join('|'),
+    [incentiveOverrides]
+  );
+  const overriddenKeySet = useMemo(
+    () => new Set(overrideKeySignature ? overrideKeySignature.split('|') : []),
+    [overrideKeySignature]
+  );
+
   const allActiveIncentives = useMemo<IncentiveRecord[]>(() => {
     if (!currentEmployee) return [];
 
     const { finalizedProjectIds, currentSlipNo } = finalizedPayoutIndex;
-    const isExplicitlyOverridden = (incKey: string) =>
-      Object.prototype.hasOwnProperty.call(incentiveOverrides, incKey);
+    const isExplicitlyOverridden = (incKey: string) => overriddenKeySet.has(incKey);
 
     const matchedIncentives: IncentiveRecord[] = [];
     const empEmail = (currentEmployee.email || "").toLowerCase().trim();
@@ -1476,7 +1502,7 @@ export default function SalaryStudio({
       const incMonth = d.toLocaleString("default", { month: "long" });
       return incMonth.toLowerCase() === genMonth.toLowerCase();
     });
-  }, [externalInvoices, externalProjects, currentEmployee, genMonth, incentiveCyclePeriod, incentives, externalCommissionRules, finalizedPayoutIndex, incentiveOverrides]);
+  }, [externalInvoices, externalProjects, currentEmployee, genMonth, incentiveCyclePeriod, incentives, externalCommissionRules, finalizedPayoutIndex, overriddenKeySet]);
 
     // Dynamic Scopes derived from active project deliverables + taxonomy (Mandate 2 & Task 2)
   const availableScopesList = useMemo(() => {
@@ -1528,12 +1554,21 @@ export default function SalaryStudio({
     return Array.from(scopeMap.values());
   }, [canonicalScopes, allActiveIncentives]);
 
+  const excludedIncentiveSet = useMemo(() => new Set(excludedIncentives), [excludedIncentives]);
+  const incentiveByIdMap = useMemo(() => {
+    const map = new Map<string, typeof allActiveIncentives[number]>();
+    for (const item of allActiveIncentives) {
+      map.set(item.id, item);
+    }
+    return map;
+  }, [allActiveIncentives]);
+
   // Filtered Incentives based on decoupled Scope and Sector, Exclusions, and Overrides (Step 2)
   const activeIncentives = useMemo(() => {
     return allActiveIncentives
       .filter((inc) => {
         // Filter out any deliverable whose inc.id is in excludedIncentives
-        if (excludedIncentives.includes(inc.id)) {
+        if (excludedIncentiveSet.has(inc.id)) {
           return false;
         }
 
@@ -1578,7 +1613,7 @@ export default function SalaryStudio({
         }
         return inc;
       });
-  }, [allActiveIncentives, selectedScopeFilter, selectedSectorFilter, excludedIncentives, incentiveOverrides]);
+  }, [allActiveIncentives, selectedScopeFilter, selectedSectorFilter, excludedIncentiveSet, incentiveOverrides]);
   const totalIncentiveAmount = useMemo(() => {
     return activeIncentives.reduce((sum, inc) => sum + (Number(inc.amount) || 0), 0);
   }, [activeIncentives]);
@@ -1992,6 +2027,13 @@ export default function SalaryStudio({
   };
 
   const [histSearch, setHistSearch] = useState('');
+  const debouncedHistSearch = useDebounce(histSearch, 200);
+  const effectiveHistSearch = histSearch.trim() === '' ? '' : debouncedHistSearch;
+  const filteredSlipHistory = useMemo(() => {
+    const q = effectiveHistSearch.toLowerCase().trim();
+    if (!q) return history;
+    return history.filter((h) => (h.empName || '').toLowerCase().includes(q));
+  }, [history, effectiveHistSearch]);
 
   return (
     <div id="sec-salary-studio" className="w-full space-y-6 text-gray-900 dark:text-white transition-colors">
@@ -2481,7 +2523,7 @@ export default function SalaryStudio({
                                     ? 'text-amber-600 dark:text-[#D4AF37] bg-amber-50/70 dark:bg-amber-950/30 border-amber-300 dark:border-amber-600/50'
                                     : 'text-emerald-600 dark:text-emerald-400 bg-emerald-50/40 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/40'
                                 }`}
-                                title={inc.id in incentiveOverrides ? `Custom amount (Original: ₹${allActiveIncentives.find(a => a.id === inc.id)?.amount ?? inc.amount})` : 'Edit commission amount'}
+                                title={inc.id in incentiveOverrides ? `Custom amount (Original: ₹${incentiveByIdMap.get(inc.id)?.amount ?? inc.amount})` : 'Edit commission amount'}
                               />
                             </div>
                           </td>
@@ -2634,9 +2676,7 @@ export default function SalaryStudio({
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 dark:divide-[#2A2A2A]">
-                {history
-                  .filter(h => !histSearch || h.empName.toLowerCase().includes(histSearch.toLowerCase()))
-                  .map((slip, i) => (
+                {filteredSlipHistory.map((slip, i) => (
                     <tr key={slip.slipNo || i} className="hover:bg-gray-50 dark:hover:bg-[#252525]">
                       <td className="py-2.5 px-3 font-semibold text-[#D4AF37]">{slip.slipNo}</td>
                       <td className="py-2.5 px-3 font-medium text-gray-900 dark:text-white">{slip.empName}</td>

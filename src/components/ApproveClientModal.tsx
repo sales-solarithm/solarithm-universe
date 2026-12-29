@@ -21,7 +21,7 @@ import {
   CANONICAL_DEFAULT_PACKAGE_PLANS,
   computeTotalAllowed,
   generatePlanDocId
-} from './PackagePlansMatrix';
+} from './CommercialHub/PackagePlansMatrix';
 import {
   useDynamicTaxonomy,
   normalizeCategoryKey,

@@ -129,8 +129,29 @@ export default function DepartmentsTab({
   // Initializing state
   const [isInitializing, setIsInitializing] = useState(false);
 
-  // Real-time Firestore sync
+  // Non-blocking toast notification
+  const [toastNotice, setToastNotice] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
+  const toastTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = React.useCallback((text: string, type: 'success' | 'error' | 'info' = 'info') => {
+    setToastNotice({ text, type });
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastNotice(null), 4000);
+  }, []);
+  useEffect(() => () => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+  }, []);
+
+  // Keep local state mirrored from DataCacheContext SSOT
   useEffect(() => {
+    if (cachedDepts !== null) {
+      setDepartments(cachedDepts);
+      setLoading(false);
+    }
+  }, [cachedDepts]);
+
+  // Attach fallback Firestore sync only when DataCacheContext has no cached departments
+  useEffect(() => {
+    if (cachedDepts !== null || !db) return;
     const unsub = onSnapshot(
       collection(db, COLLECTIONS.DEPARTMENTS),
       (snapshot) => {
@@ -148,7 +169,7 @@ export default function DepartmentsTab({
       }
     );
     return () => unsub();
-  }, [setCachedDepartments]);
+  }, [cachedDepts === null, setCachedDepartments]);
 
   // Headcount mapping per department (matching employee department by name or code)
   const headcountMap = useMemo(() => {
@@ -275,7 +296,7 @@ export default function DepartmentsTab({
       setDeptToDelete(null);
     } catch (err) {
       console.error('Error deleting department:', err);
-      alert('Failed to delete department.');
+      showToast('Failed to delete department.', 'error');
     }
   };
 
@@ -301,10 +322,10 @@ export default function DepartmentsTab({
         details: { count: STANDARD_DEPARTMENTS.length }
       });
 
-      alert('Solarithm 7 Canonical Departments successfully provisioned!');
+      showToast('Solarithm 7 Canonical Departments successfully provisioned!', 'success');
     } catch (err: any) {
       console.error('Error initializing standard departments:', err);
-      alert(err.message || 'Failed to initialize standard departments.');
+      showToast(err.message || 'Failed to initialize standard departments.', 'error');
     } finally {
       setIsInitializing(false);
     }
@@ -312,13 +333,40 @@ export default function DepartmentsTab({
 
   return (
     <div className="space-y-6">
+      {toastNotice && (
+        <div
+          role="status"
+          className={`fixed bottom-6 right-6 z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-2xl border text-xs font-semibold backdrop-blur-md transition-all ${
+            toastNotice.type === 'success'
+              ? 'bg-white dark:bg-emerald-950/90 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
+              : toastNotice.type === 'error'
+              ? 'bg-white dark:bg-rose-950/90 text-rose-700 dark:text-rose-300 border-rose-500/40'
+              : 'bg-white dark:bg-[#1E1E1E]/95 text-[#D4AF37] border-[#D4AF37]/40'
+          }`}
+        >
+          {toastNotice.type === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-500" />
+          ) : (
+            <AlertCircle className={`w-4 h-4 shrink-0 ${toastNotice.type === 'error' ? 'text-rose-500' : 'text-[#D4AF37]'}`} />
+          )}
+          <span>{toastNotice.text}</span>
+          <button
+            type="button"
+            onClick={() => setToastNotice(null)}
+            className="ml-1 p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10"
+            aria-label="Dismiss notification"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
       {/* Action Header Banner */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-5 rounded-2xl bg-white dark:bg-[#161616] border border-gray-200 dark:border-[#262626]">
         <div>
-          <h3 className="text-base font-bold text-gray-900 dark:text-white tracking-wide">
+          <h3 className="text-lg font-bold text-gray-900 dark:text-white tracking-wide">
             Department Governance & Role Gatekeeping
           </h3>
-          <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+          <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">
             Configure corporate units, assign department heads, and restrict system roles authorized for each division
           </p>
         </div>
@@ -329,12 +377,12 @@ export default function DepartmentsTab({
             <button
               onClick={handleInitializeStandardDepartments}
               disabled={isInitializing}
-              className="flex items-center space-x-1.5 px-4 py-2 rounded-xl text-xs font-bold text-emerald-600 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 transition-colors"
+              className="flex items-center space-x-1.5 px-4 py-2.5 rounded-xl text-sm font-bold text-emerald-600 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 transition-colors"
             >
               {isInitializing ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <Loader2 className="w-4 h-4 animate-spin" />
               ) : (
-                <Sparkles className="w-3.5 h-3.5" />
+                <Sparkles className="w-4 h-4" />
               )}
               <span>Initialize 7 Standard Departments</span>
             </button>
@@ -343,7 +391,7 @@ export default function DepartmentsTab({
           {/* Add Department CTA */}
           <button
             onClick={handleOpenCreateModal}
-            className="flex items-center space-x-1.5 px-4 py-2 rounded-xl text-xs font-bold text-black bg-[#D4AF37] hover:bg-[#E5C158] transition-all shadow-md shadow-[#D4AF37]/20"
+            className="flex items-center space-x-1.5 px-4 py-2.5 rounded-xl text-sm font-bold text-black bg-[#D4AF37] hover:bg-[#E5C158] transition-all shadow-md shadow-[#D4AF37]/20"
           >
             <Plus className="w-4 h-4" />
             <span>Create Department</span>
@@ -354,17 +402,17 @@ export default function DepartmentsTab({
       {/* Search Toolbar */}
       <div className="flex items-center justify-between gap-4">
         <div className="relative flex-1 max-w-md">
-          <Search className="w-4 h-4 text-gray-400 dark:text-gray-500 absolute left-3 top-2.5" />
+          <Search className="w-4 h-4 text-gray-400 dark:text-gray-500 absolute left-3 top-3" />
           <input
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             placeholder="Search departments by name, code, description, or lead..."
-            className="w-full bg-white dark:bg-[#181818] border border-gray-200 dark:border-[#2E2E2E] rounded-xl pl-9 pr-4 py-2 text-xs text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-gray-500 focus:outline-none focus:border-[#D4AF37]"
+            className="w-full bg-white dark:bg-[#181818] border border-gray-200 dark:border-[#2E2E2E] rounded-xl pl-9 pr-4 py-2.5 text-sm text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-gray-500 focus:outline-none focus:border-[#D4AF37]"
           />
         </div>
 
-        <span className="text-xs text-gray-500 dark:text-gray-400 font-mono">
+        <span className="text-sm text-gray-500 dark:text-gray-400 tabular-nums font-medium">
           {filteredDepartments.length} Departments Registered
         </span>
       </div>
@@ -373,19 +421,19 @@ export default function DepartmentsTab({
       {loading ? (
         <div className="p-12 text-center text-gray-500">
           <Loader2 className="w-8 h-8 mx-auto animate-spin text-[#D4AF37] mb-2" />
-          <p className="text-xs">Synchronizing departmental registry...</p>
+          <p className="text-sm">Synchronizing departmental registry...</p>
         </div>
       ) : filteredDepartments.length === 0 ? (
         <div className="p-12 text-center bg-white dark:bg-[#141414] border border-gray-200 dark:border-[#242424] rounded-2xl space-y-3">
           <Building2 className="w-12 h-12 mx-auto text-gray-400 dark:text-gray-600" />
-          <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-300">No Departments Found</h4>
-          <p className="text-xs text-gray-500 max-w-sm mx-auto">
+          <h4 className="text-base font-semibold text-gray-700 dark:text-gray-300">No Departments Found</h4>
+          <p className="text-sm text-gray-500 max-w-sm mx-auto">
             Get started by initializing Solarithm&apos;s 7 standard enterprise departments or creating a custom unit.
           </p>
           <button
             onClick={handleInitializeStandardDepartments}
             disabled={isInitializing}
-            className="inline-flex items-center space-x-1.5 px-4 py-2 rounded-xl text-xs font-bold text-black bg-[#D4AF37] hover:bg-[#E5C158]"
+            className="inline-flex items-center space-x-1.5 px-4 py-2.5 rounded-xl text-sm font-bold text-black bg-[#D4AF37] hover:bg-[#E5C158]"
           >
             <Sparkles className="w-4 h-4" />
             <span>Initialize Standard Departments</span>
@@ -404,10 +452,10 @@ export default function DepartmentsTab({
                 <div>
                   <div className="flex items-start justify-between">
                     <div className="flex items-center space-x-2.5">
-                      <span className="font-mono font-bold text-xs px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-[#242424] text-[#D4AF37] border border-gray-200 dark:border-[#333333]">
+                      <span className="tabular-nums font-bold text-xs px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-[#242424] text-[#D4AF37] border border-gray-200 dark:border-[#333333]">
                         {dept.code}
                       </span>
-                      <h4 className="font-bold text-sm text-gray-900 dark:text-white tracking-wide">{dept.name}</h4>
+                      <h4 className="font-bold text-base text-gray-900 dark:text-white tracking-wide">{dept.name}</h4>
                     </div>
 
                     <div className="flex items-center space-x-1">
@@ -416,7 +464,7 @@ export default function DepartmentsTab({
                         title="Edit Department"
                         className="p-1.5 rounded-lg text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-[#252525] transition-colors"
                       >
-                        <Edit className="w-3.5 h-3.5" />
+                        <Edit className="w-4 h-4" />
                       </button>
                       <button
                         onClick={() => {
@@ -426,38 +474,38 @@ export default function DepartmentsTab({
                         title="Delete Department"
                         className="p-1.5 rounded-lg text-gray-400 hover:text-red-500 hover:bg-red-500/10 transition-colors"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
                   </div>
 
-                  <p className="text-xs text-gray-600 dark:text-gray-400 mt-2 line-clamp-2 leading-relaxed">
+                  <p className="text-sm text-gray-600 dark:text-gray-400 mt-2.5 line-clamp-2 leading-relaxed">
                     {dept.description || 'No description provided.'}
                   </p>
                 </div>
 
                 {/* Card Middle: Head of Dept & Headcount */}
-                <div className="pt-3 border-t border-gray-100 dark:border-[#222222] flex items-center justify-between text-xs">
+                <div className="pt-3 border-t border-gray-100 dark:border-[#222222] flex items-center justify-between text-sm">
                   <div>
-                    <span className="text-[10px] text-gray-400 dark:text-gray-500 block">Head of Department</span>
+                    <span className="text-xs text-gray-400 dark:text-gray-500 block">Head of Department</span>
                     <span className="font-semibold text-gray-800 dark:text-gray-300">{dept.headOfDepartment}</span>
                   </div>
 
                   <button
                     onClick={() => onSelectDepartmentForStaff && onSelectDepartmentForStaff(dept.name)}
-                    className="flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-[#202020] hover:bg-gray-200 dark:hover:bg-[#282828] text-gray-700 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white border border-gray-200 dark:border-[#333333] transition-colors"
+                    className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-gray-100 dark:bg-[#202020] hover:bg-gray-200 dark:hover:bg-[#282828] text-gray-700 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white border border-gray-200 dark:border-[#333333] transition-colors"
                     title="View staff in this department"
                   >
                     <Users className="w-3.5 h-3.5 text-[#D4AF37]" />
-                    <span className="font-bold font-mono">{count}</span>
-                    <span className="text-[10px] text-gray-400">Staff</span>
-                    <ArrowRight className="w-3 h-3 text-gray-500 ml-0.5" />
+                    <span className="font-bold tabular-nums">{count}</span>
+                    <span className="text-xs text-gray-400">Staff</span>
+                    <ArrowRight className="w-3.5 h-3.5 text-gray-500 ml-0.5" />
                   </button>
                 </div>
 
                 {/* Card Bottom: Permitted Roles Cloud */}
                 <div className="pt-2 border-t border-[#222222]">
-                  <span className="text-[10px] text-gray-500 block mb-1.5">Permitted System Roles</span>
+                  <span className="text-xs text-gray-500 block mb-1.5">Permitted System Roles</span>
                   <div className="flex flex-wrap gap-1.5">
                     {dept.availableRoles && dept.availableRoles.length > 0 ? (
                       dept.availableRoles.map((roleId) => {
@@ -465,7 +513,7 @@ export default function DepartmentsTab({
                         return (
                           <span
                             key={roleId}
-                            className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border ${
+                            className={`text-xs font-semibold px-2.5 py-0.5 rounded-md border ${
                               found ? found.color : 'bg-gray-800 text-gray-300 border-gray-700'
                             }`}
                           >
@@ -474,7 +522,7 @@ export default function DepartmentsTab({
                         );
                       })
                     ) : (
-                      <span className="text-[10px] text-gray-500 italic">No role restrictions set</span>
+                      <span className="text-xs text-gray-500 italic">No role restrictions set</span>
                     )}
                   </div>
                 </div>
@@ -491,7 +539,7 @@ export default function DepartmentsTab({
             <div className="shrink-0 flex items-center justify-between px-5 py-3.5 border-b border-[#242424] bg-[#1A1A1A]">
               <div className="flex items-center space-x-2.5">
                 <Building2 className="w-5 h-5 text-[#D4AF37]" />
-                <h3 className="text-base font-bold text-white tracking-wide">
+                <h3 className="text-lg font-bold text-white tracking-wide">
                   {editingDept ? `Edit Department: ${editingDept.name}` : 'Create Corporate Department'}
                 </h3>
               </div>
@@ -505,16 +553,16 @@ export default function DepartmentsTab({
             </div>
 
             <form onSubmit={handleSaveDepartment} className="flex-1 min-h-0 flex flex-col overflow-hidden">
-              <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-3.5">
+              <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
                 {modalError && (
-                  <div className="p-3 bg-red-950/60 border border-red-800/60 rounded-xl flex items-center space-x-2.5 text-red-300 text-xs">
+                  <div className="p-3 bg-red-950/60 border border-red-800/60 rounded-xl flex items-center space-x-2.5 text-red-300 text-sm">
                     <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
                     <span>{modalError}</span>
                   </div>
                 )}
               <div className="grid grid-cols-3 gap-3">
                 <div className="col-span-2">
-                  <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                  <label className="block text-xs font-medium text-gray-300 mb-1.5">
                     Department Name <span className="text-red-400">*</span>
                   </label>
                   <input
@@ -523,12 +571,12 @@ export default function DepartmentsTab({
                     value={deptName}
                     onChange={(e) => setDeptName(e.target.value)}
                     placeholder="e.g. Solar Engineering & Design"
-                    className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-[#D4AF37]"
+                    className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2.5 text-sm text-white focus:outline-none focus:border-[#D4AF37]"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                  <label className="block text-xs font-medium text-gray-300 mb-1.5">
                     Code <span className="text-red-400">*</span>
                   </label>
                   <input
@@ -538,13 +586,13 @@ export default function DepartmentsTab({
                     onChange={(e) => setDeptCode(e.target.value.toUpperCase())}
                     placeholder="ENG"
                     maxLength={6}
-                    className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2 text-xs font-mono font-bold text-[#D4AF37] focus:outline-none focus:border-[#D4AF37]"
+                    className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2.5 text-sm tabular-nums font-bold text-[#D4AF37] focus:outline-none focus:border-[#D4AF37]"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                <label className="block text-xs font-medium text-gray-300 mb-1.5">
                   Head of Department / Lead
                 </label>
                 <input
@@ -552,12 +600,12 @@ export default function DepartmentsTab({
                   value={deptLead}
                   onChange={(e) => setDeptLead(e.target.value)}
                   placeholder="e.g. Lead Solar Engineer"
-                  className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-[#D4AF37]"
+                  className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2.5 text-sm text-white focus:outline-none focus:border-[#D4AF37]"
                 />
               </div>
 
               <div>
-                <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                <label className="block text-xs font-medium text-gray-300 mb-1.5">
                   Description & Scope of Division
                 </label>
                 <textarea
@@ -565,17 +613,17 @@ export default function DepartmentsTab({
                   value={deptDescription}
                   onChange={(e) => setDeptDescription(e.target.value)}
                   placeholder="Summarize the core operational and technical responsibilities of this unit..."
-                  className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-[#D4AF37]"
+                  className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2.5 text-sm text-white focus:outline-none focus:border-[#D4AF37]"
                 />
               </div>
 
               {/* Tag Cloud of Permitted Roles */}
               <div className="pt-2 border-t border-[#242424]">
                 <div className="flex items-center justify-between mb-2">
-                  <label className="block text-[11px] font-bold text-gray-300 uppercase tracking-wider">
+                  <label className="block text-xs font-bold text-gray-300 uppercase tracking-wider">
                     Authorized System Roles Gatekeeping
                   </label>
-                  <span className="text-[10px] text-gray-400">Click to toggle allowed roles</span>
+                  <span className="text-xs text-gray-400">Click to toggle allowed roles</span>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   {ALL_SYSTEM_ROLES.map((r) => {
@@ -585,14 +633,14 @@ export default function DepartmentsTab({
                         key={r.id}
                         type="button"
                         onClick={() => handleToggleRole(r.id)}
-                        className={`p-2.5 rounded-xl border text-left transition-all flex items-center justify-between ${
+                        className={`p-3 rounded-xl border text-left transition-all flex items-center justify-between ${
                           isSelected
                             ? 'bg-[#D4AF37]/15 border-[#D4AF37] text-white shadow-md'
                             : 'bg-[#1F1F1F] border-[#333333] text-gray-400 hover:text-gray-200 hover:border-gray-600'
                         }`}
                       >
-                        <span className="text-xs font-semibold">{r.label}</span>
-                        {isSelected && <CheckCircle2 className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />}
+                        <span className="text-sm font-semibold">{r.label}</span>
+                        {isSelected && <CheckCircle2 className="w-4 h-4 text-[#D4AF37] shrink-0" />}
                       </button>
                     );
                   })}
@@ -601,21 +649,21 @@ export default function DepartmentsTab({
               </div>
 
               {/* Action Buttons */}
-              <div className="shrink-0 px-5 py-3 border-t border-[#242424] bg-[#1A1A1A] flex items-center justify-end space-x-3">
+              <div className="shrink-0 px-5 py-3.5 border-t border-[#242424] bg-[#1A1A1A] flex items-center justify-end space-x-3">
                 <button
                   type="button"
                   onClick={() => setIsModalOpen(false)}
                   disabled={savingDept}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold text-gray-300 bg-[#222222] hover:bg-[#2C2C2C]"
+                  className="px-4 py-2.5 rounded-xl text-sm font-semibold text-gray-300 bg-[#222222] hover:bg-[#2C2C2C]"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={savingDept}
-                  className="flex items-center space-x-2 px-5 py-2 rounded-xl text-xs font-bold text-black bg-[#D4AF37] hover:bg-[#E5C158] transition-all shadow-md shadow-[#D4AF37]/20 disabled:opacity-50"
+                  className="flex items-center space-x-2 px-5 py-2.5 rounded-xl text-sm font-bold text-black bg-[#D4AF37] hover:bg-[#E5C158] transition-all shadow-md shadow-[#D4AF37]/20 disabled:opacity-50"
                 >
-                  {savingDept ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                  {savingDept ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
                   <span>{editingDept ? 'Update Department' : 'Save Department'}</span>
                 </button>
               </div>

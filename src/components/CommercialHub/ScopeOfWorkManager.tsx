@@ -33,6 +33,7 @@ import { FALLBACK_SCOPES } from './ClientPricingMatrix';
 import { useDebounce } from '@/src/hooks/useDebounce';
 import { withTimeout } from '@/src/lib/utils';
 import TableSkeleton from '@/src/components/TableSkeleton';
+import { useDataCache } from '@/src/components/DataCacheContext';
 
 export const SOLARITHM_PRESET_SCOPES: ScopeDocument[] = [
   {
@@ -95,13 +96,27 @@ export interface ReconciledScopeItem extends ScopeDocument {
   activeRulesCount: number;
 }
 
-export function ScopeOfWorkManager() {
-  const [scopes, setScopes] = useState<ScopeDocument[]>([]);
-  const [pricingRules, setPricingRules] = useState<any[]>([]);
+export interface ScopeOfWorkManagerProps {
+  pricingRules?: any[];
+}
+
+export function ScopeOfWorkManager({ pricingRules: externalPricingRules }: ScopeOfWorkManagerProps = {}) {
+  const {
+    scopes: cachedScopes,
+    pricingRules: cachedPricingRules,
+    setCachedScopes,
+    setCachedPricingRules
+  } = useDataCache();
+  const [scopes, setScopes] = useState<ScopeDocument[]>(() =>
+    cachedScopes && cachedScopes.length > 0 ? cachedScopes : []
+  );
+  const [pricingRules, setPricingRules] = useState<any[]>(() =>
+    (externalPricingRules && externalPricingRules.length > 0 ? externalPricingRules : cachedPricingRules) || []
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const debouncedSearchQuery = useDebounce(searchQuery, 200);
   const effectiveSearchQuery = searchQuery.trim() === '' ? '' : debouncedSearchQuery;
-  const [isLoading, setIsLoading] = useState(true);
+  const [isLoading, setIsLoading] = useState(cachedScopes === null);
   const [statusNotice, setStatusNotice] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
 
   // Edit/Create Modal State
@@ -117,8 +132,30 @@ export function ScopeOfWorkManager() {
   const [deletingScope, setDeletingScope] = useState<ScopeDocument | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  // Listen to /scopes
+  // Sync /scopes from DataCacheContext SSOT (attach fallback listener only when cache is cold)
   useEffect(() => {
+    if (cachedScopes !== null) {
+      if (cachedScopes.length > 0) {
+        const loaded: ScopeDocument[] = (cachedScopes as any[]).map((data) => ({
+          id: data.id,
+          name: toCanonicalScopeDisplay(String(data.name || data.id)),
+          hasSubServices: Boolean(data.hasSubServices),
+          subServices: Array.isArray(data.subServices) ? data.subServices : [],
+          createdAt: data.createdAt,
+          updatedAt: data.updatedAt
+        }));
+        setScopes(loaded);
+      } else {
+        setScopes(SOLARITHM_PRESET_SCOPES);
+      }
+      setIsLoading(false);
+      return;
+    }
+
+    if (!db) {
+      setIsLoading(false);
+      return;
+    }
     setIsLoading(true);
     const safetyTimer = setTimeout(() => {
       setIsLoading(false);
@@ -141,8 +178,8 @@ export function ScopeOfWorkManager() {
             };
           });
           setScopes(loaded);
+          setCachedScopes(loaded);
         } else {
-          // Fallback default scopes if empty
           setScopes(SOLARITHM_PRESET_SCOPES);
         }
         setIsLoading(false);
@@ -158,21 +195,33 @@ export function ScopeOfWorkManager() {
       clearTimeout(safetyTimer);
       unsub();
     };
-  }, []);
+  }, [cachedScopes, setCachedScopes]);
 
-  // Listen to /pricingRules for active rule count & sub-service reconciliation
+  // Sync /pricingRules from DataCacheContext / props (attach fallback listener only when cache is cold)
   useEffect(() => {
+    if (cachedPricingRules !== null) {
+      setPricingRules(cachedPricingRules);
+      return;
+    }
+    if (externalPricingRules && externalPricingRules.length > 0) {
+      setPricingRules(externalPricingRules);
+      setCachedPricingRules(externalPricingRules);
+      return;
+    }
+    if (!db) return;
     const unsub = onSnapshot(
       collection(db, COLLECTIONS.PRICING_RULES),
       (snap) => {
-        setPricingRules(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+        const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        setPricingRules(list);
+        setCachedPricingRules(list);
       },
       (err) => {
         console.warn('[ScopeOfWorkManager] Pricing rules listener error:', err);
       }
     );
     return () => unsub();
-  }, []);
+  }, [cachedPricingRules, externalPricingRules, setCachedPricingRules]);
 
   // Reconcile, deduplicate, and count active rules per canonical scope
   const reconciledScopes = useMemo<ReconciledScopeItem[]>(() => {

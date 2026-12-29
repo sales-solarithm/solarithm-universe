@@ -21,9 +21,11 @@ import {
 } from '@/src/config/schema';
 import { sanitizeFirestorePayload, isZeroOrPositive } from '@/src/lib/firestoreSanitizer';
 import { 
+  useDynamicTaxonomy,
   normalizeCategoryKey, 
   resolveCanonicalCategory 
 } from '@/src/lib/taxonomyService';
+import { useDataCache } from '@/src/components/DataCacheContext';
 import {
   formatSafeIsoDate,
   normalizeScopeForComparison,
@@ -98,6 +100,16 @@ export interface ClientPricingMatrixProps {
 }
 
 export function ClientPricingMatrix({ pricingRules: externalPricingRules }: ClientPricingMatrixProps = {}) {
+  const {
+    scopes: cachedScopes,
+    pricingRules: cachedPricingRules,
+    setCachedScopes,
+    setCachedPricingRules
+  } = useDataCache();
+  const effectiveSeedRules =
+    (externalPricingRules && externalPricingRules.length > 0 ? externalPricingRules : cachedPricingRules) || [];
+  const { canonicalCategories, rules: sharedTaxonomyRules } = useDynamicTaxonomy(effectiveSeedRules);
+
   const [categories, setCategories] = useState<string[]>(STANDARD_CATEGORIES);
   const [selectedCategory, setSelectedCategory] = useState<string>('T1');
   const [scopes, setScopes] = useState<ScopeDocument[]>(FALLBACK_SCOPES as ScopeDocument[]);
@@ -105,8 +117,8 @@ export function ClientPricingMatrix({ pricingRules: externalPricingRules }: Clie
   const [selectedSubService, setSelectedSubService] = useState<string>('Standard');
   const [slabs, setSlabs] = useState<CapacityRow[]>(DEFAULT_12_CAPACITY_SLABS);
   
-  const [allPricingRules, setAllPricingRules] = useState<any[]>(externalPricingRules || []);
-  const [isLoadingRules, setIsLoadingRules] = useState<boolean>(!(externalPricingRules && externalPricingRules.length > 0));
+  const [allPricingRules, setAllPricingRules] = useState<any[]>(effectiveSeedRules);
+  const [isLoadingRules, setIsLoadingRules] = useState<boolean>(effectiveSeedRules.length === 0);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [statusNotice, setStatusNotice] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
 
@@ -152,8 +164,72 @@ export function ClientPricingMatrix({ pricingRules: externalPricingRules }: Clie
   const [simCapacity, setSimCapacity] = useState<number>(125);
   const [simUnit, setSimUnit] = useState<'KW' | 'MW'>('KW');
 
-  // 1. Listen to Scopes from Firestore (/scopes)
+  const processRawScopes = useMemo(
+    () => (rawDocs: ScopeDocument[]) => {
+      const dedupMap = new Map<string, ScopeDocument>();
+      rawDocs.forEach((rawDoc) => {
+        const canonicalName = toCanonicalScopeDisplay(rawDoc.name);
+        const compKey = normalizeScopeForComparison(canonicalName);
+        const incomingSubs = Array.isArray(rawDoc.subServices)
+          ? rawDoc.subServices.map((s: any) => String(s || '').trim()).filter(Boolean)
+          : [];
+
+        const existing = dedupMap.get(compKey);
+        if (!existing) {
+          dedupMap.set(compKey, {
+            id: rawDoc.id,
+            name: canonicalName,
+            hasSubServices: incomingSubs.length > 1 || Boolean(rawDoc.hasSubServices && incomingSubs.length > 0),
+            subServices: [...incomingSubs],
+            createdAt: rawDoc.createdAt
+          });
+        } else {
+          const seenSub = new Set(existing.subServices.map((s) => s.toLowerCase()));
+          incomingSubs.forEach((sub) => {
+            if (!seenSub.has(sub.toLowerCase())) {
+              seenSub.add(sub.toLowerCase());
+              existing.subServices.push(sub);
+            }
+          });
+          existing.hasSubServices = existing.subServices.length > 1;
+        }
+      });
+      return Array.from(dedupMap.values()).sort((a, b) =>
+        a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
+      );
+    },
+    []
+  );
+
+  // 1. Sync Scopes from DataCacheContext SSOT (only attach fallback listener if cache is cold)
   useEffect(() => {
+    if (cachedScopes !== null) {
+      if (cachedScopes.length > 0) {
+        const rawDocs: ScopeDocument[] = (cachedScopes as any[]).map((data) => ({
+          id: data.id,
+          name: String(data.name || data.id).trim(),
+          hasSubServices: Boolean(data.hasSubServices),
+          subServices: Array.isArray(data.subServices)
+            ? data.subServices.map((s: any) => String(s || '').trim()).filter(Boolean)
+            : [],
+          createdAt: data.createdAt,
+          updatedAt: data.updatedAt
+        }));
+        setRawScopeDocs(rawDocs);
+        const loaded = processRawScopes(rawDocs);
+        setScopes(loaded);
+        setSelectedScopeName((prev) => {
+          const prevKey = normalizeScopeForComparison(prev);
+          const matched = loaded.find((s) => normalizeScopeForComparison(s.name) === prevKey);
+          return matched ? matched.name : loaded[0].name;
+        });
+      } else {
+        setRawScopeDocs([]);
+      }
+      return;
+    }
+
+    if (!db) return;
     const unsub = onSnapshot(
       collection(db, COLLECTIONS.SCOPES),
       (snap) => {
@@ -171,37 +247,9 @@ export function ClientPricingMatrix({ pricingRules: externalPricingRules }: Clie
               updatedAt: data.updatedAt
             };
           });
+          setCachedScopes(rawDocs);
           setRawScopeDocs(rawDocs);
-
-          const dedupMap = new Map<string, ScopeDocument>();
-          rawDocs.forEach((rawDoc) => {
-            const canonicalName = toCanonicalScopeDisplay(rawDoc.name);
-            const compKey = normalizeScopeForComparison(canonicalName);
-            const incomingSubs = rawDoc.subServices || [];
-
-            const existing = dedupMap.get(compKey);
-            if (!existing) {
-              dedupMap.set(compKey, {
-                id: rawDoc.id,
-                name: canonicalName,
-                hasSubServices: incomingSubs.length > 1 || Boolean(rawDoc.hasSubServices && incomingSubs.length > 0),
-                subServices: [...incomingSubs],
-                createdAt: rawDoc.createdAt
-              });
-            } else {
-              const seenSub = new Set(existing.subServices.map((s) => s.toLowerCase()));
-              incomingSubs.forEach((sub) => {
-                if (!seenSub.has(sub.toLowerCase())) {
-                  seenSub.add(sub.toLowerCase());
-                  existing.subServices.push(sub);
-                }
-              });
-              existing.hasSubServices = existing.subServices.length > 1;
-            }
-          });
-          const loaded = Array.from(dedupMap.values()).sort((a, b) =>
-            a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
-          );
+          const loaded = processRawScopes(rawDocs);
           setScopes(loaded);
           setSelectedScopeName((prev) => {
             const prevKey = normalizeScopeForComparison(prev);
@@ -218,27 +266,16 @@ export function ClientPricingMatrix({ pricingRules: externalPricingRules }: Clie
       }
     );
     return () => unsub();
-  }, []);
+  }, [cachedScopes, processRawScopes, setCachedScopes]);
 
-  // 2. Listen to Pricing Categories from Firestore (/pricingCategories)
+  // 2. Reuse Pricing Categories from shared useDynamicTaxonomy singleton store
   useEffect(() => {
-    const unsub = onSnapshot(
-      collection(db, COLLECTIONS.PRICING_CATEGORIES),
-      (snap) => {
-        const cats = new Set<string>(STANDARD_CATEGORIES);
-        snap.docs.forEach((d) => {
-          const name = d.data().name || d.id;
-          if (name) cats.add(name);
-        });
-        setCategories(Array.from(cats));
-      },
-      (err) => {
-        console.warn('[ClientPricingMatrix] Categories listener error:', err);
-        setIsLoadingRules(false);
-      }
-    );
-    return () => unsub();
-  }, []);
+    const cats = new Set<string>(STANDARD_CATEGORIES);
+    canonicalCategories.forEach((cat) => {
+      if (cat) cats.add(cat);
+    });
+    setCategories(Array.from(cats));
+  }, [canonicalCategories]);
 
   // 3. Deduplicated canonical categories
   const deduplicatedCategories = useMemo(() => {
@@ -271,13 +308,35 @@ export function ClientPricingMatrix({ pricingRules: externalPricingRules }: Clie
     }
   }, [deduplicatedCategories, selectedCategory]);
 
-  // 4. Listen to all Pricing Rules (/pricingRules)
+  // 4. Sync Pricing Rules from DataCacheContext / props / shared taxonomy singleton (0 duplicate listeners)
   useEffect(() => {
+    if (cachedPricingRules !== null) {
+      setAllPricingRules(cachedPricingRules);
+      setIsLoadingRules(false);
+      return;
+    }
+    if (sharedTaxonomyRules && sharedTaxonomyRules.length > 0) {
+      setAllPricingRules(sharedTaxonomyRules);
+      setCachedPricingRules(sharedTaxonomyRules);
+      setIsLoadingRules(false);
+      return;
+    }
+    if (externalPricingRules && externalPricingRules.length > 0) {
+      setAllPricingRules(externalPricingRules);
+      setCachedPricingRules(externalPricingRules);
+      setIsLoadingRules(false);
+      return;
+    }
+    if (!db) {
+      setIsLoadingRules(false);
+      return;
+    }
     const unsub = onSnapshot(
       collection(db, COLLECTIONS.PRICING_RULES),
       (snap) => {
         const rules = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
         setAllPricingRules(rules);
+        setCachedPricingRules(rules);
         setIsLoadingRules(false);
       },
       (err) => {
@@ -286,13 +345,7 @@ export function ClientPricingMatrix({ pricingRules: externalPricingRules }: Clie
       }
     );
     return () => unsub();
-  }, []);
-
-  useEffect(() => {
-    if (externalPricingRules && externalPricingRules.length > 0 && allPricingRules.length === 0) {
-      setAllPricingRules(externalPricingRules);
-    }
-  }, [externalPricingRules, allPricingRules.length]);
+  }, [cachedPricingRules, sharedTaxonomyRules, externalPricingRules, setCachedPricingRules]);
 
   const currentScopeObj = useMemo(() => {
     const selectedKey = normalizeScopeForComparison(selectedScopeName);

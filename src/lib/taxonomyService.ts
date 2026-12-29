@@ -10,205 +10,10 @@
 'use client';
 
 import { useState, useEffect, useMemo, useCallback } from 'react';
-import { 
-  collection, 
-  doc, 
-  onSnapshot, 
-  getDoc 
-} from 'firebase/firestore';
-import { db } from '@/src/lib/firebase';
+import { collection, doc, onSnapshot } from 'firebase/firestore';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth, db } from '@/src/lib/firebase';
 import { COLLECTIONS } from '@/src/config/schema';
-
-/**
- * Normalizes a token string for flexible matching (strips non-alphanumeric, lowercases)
- */
-export function normalizeTokenKey(token: string): string {
-  return String(token || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, '');
-}
-
-/**
- * Standardizes scope comparison by collapsing hyphens and multiple spaces
- * (e.g. "PRE-DESIGN" and "PRE DESIGN" -> "PRE DESIGN")
- */
-export function normalizeScopeForComparison(str: any): string {
-  return String(str || '')
-    .replace(/\s*\+\s*/g, ' + ')
-    .replace(/[\s\-]+/g, ' ')
-    .trim()
-    .toUpperCase();
-}
-
-/**
- * Returns the canonical uppercase display label preserving official PriceEngine_T1 hyphens
- * (e.g. "PRE-DESIGN", "POST-DESIGN", "PRE-DESIGN APARTMENT", "PRE-DESIGN + CEI LAYOUTS + IFP PROCESS").
- */
-export function toCanonicalScopeDisplay(raw: any, knownScopes: { name: string }[] = []): string {
-  const trimmed = String(raw || '').trim();
-  if (!trimmed) return '';
-
-  const hyphenated = trimmed
-    .toUpperCase()
-    .replace(/\s*\+\s*/g, ' + ')
-    .replace(/\bPRE[\s\-]+DESIGN\b/g, 'PRE-DESIGN')
-    .replace(/\bPOST[\s\-]+DESIGN\b/g, 'POST-DESIGN')
-    .replace(/\bAS[\s\-]+BUILT\b/g, 'AS-BUILT')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  const compKey = normalizeScopeForComparison(hyphenated);
-  const match = knownScopes.find((s) => normalizeScopeForComparison(s.name) === compKey);
-  if (match && match.name) {
-    const matchUpper = match.name.trim().toUpperCase();
-    if (/\b(PRE|POST)\s+DESIGN\b/.test(matchUpper)) {
-      return hyphenated;
-    }
-    return matchUpper;
-  }
-  return hyphenated;
-}
-
-/**
- * Resolves a single scope token against dynamic canonical scopes list
- * Returns exact canonical casing from live Firestore taxonomy records,
- * or preserves the original token from the database without destructive reformatting.
- */
-export function resolveSingleScopeToken(token: string, canonicalMap: Map<string, string>): string {
-  const trimmed = String(token || '').trim();
-  if (!trimmed) return '';
-
-  const exactKey = trimmed.toLowerCase();
-  const strippedKey = normalizeTokenKey(trimmed);
-
-  if (canonicalMap.has(exactKey)) {
-    return canonicalMap.get(exactKey)!;
-  }
-  if (canonicalMap.has(strippedKey)) {
-    return canonicalMap.get(strippedKey)!;
-  }
-
-  // Preserve the exact stored canonical string from Firestore
-  return trimmed;
-}
-
-/**
- * Resolves compound scope strings (e.g. joined by '+')
- * 1. Tokenizes by '+'
- * 2. Trims whitespace
- * 3. Resolves each segment against dynamic canonical scope taxonomy
- * 4. Reassembles using exact casing declared in taxonomy (e.g., 'Pre-Design + PVsyst + CEIG + IFP')
- */
-export function resolveCompoundScope(
-  rawScope: string | undefined | null,
-  canonicalMap?: Map<string, string>
-): string {
-  if (!rawScope || typeof rawScope !== 'string') return '';
-  const trimmed = rawScope.trim();
-  if (!trimmed) return '';
-
-  // Check if compound scope joined by '+'
-  if (trimmed.includes('+')) {
-    const activeMap = canonicalMap || new Map<string, string>();
-    return trimmed
-      .split('+')
-      .map((segment) => resolveSingleScopeToken(segment, activeMap))
-      .filter(Boolean)
-      .join(' + ');
-  }
-
-  // Single scope
-  if (canonicalMap) {
-    return resolveSingleScopeToken(trimmed, canonicalMap);
-  }
-
-  const baselineMap = new Map<string, string>();
-  return resolveSingleScopeToken(trimmed, baselineMap);
-}
-
-/**
- * Splits compound scope into individual resolved segments
- */
-export function getCompoundScopeBreakdown(
-  rawScope: string | undefined | null,
-  canonicalMap?: Map<string, string>
-): string[] {
-  if (!rawScope) return [];
-  const resolved = resolveCompoundScope(rawScope, canonicalMap);
-  if (!resolved) return [];
-
-  if (resolved.includes('+')) {
-    return resolved.split('+').map((s) => s.trim()).filter(Boolean);
-  }
-  if (resolved.includes(',')) {
-    return resolved.split(',').map((s) => s.trim()).filter(Boolean);
-  }
-  return [resolved];
-}
-
-/**
- * Normalizes a category / tier key for grouping duplicates:
- * - Trims and lowercases
- * - Bridges letter 'O' vs digit '0' when in tier prefixes (e.g., 'to bhimani', 'TO BHIMANI', 't-o' -> 't0 bhimani')
- * - Merges consecutive whitespaces and separators
- */
-export function normalizeCategoryKey(raw: string | undefined | null): string {
-  if (!raw || typeof raw !== 'string') return '';
-  let cleaned = raw.trim().toLowerCase();
-  // Normalize O to 0 in T0 / TO prefix
-  cleaned = cleaned.replace(/^t[-_\s]?o(\b|[-_\s])/i, 't0$1');
-  cleaned = cleaned.replace(/\bto\b/gi, 't0');
-  // Collapse whitespace and hyphens/underscores to single space
-  cleaned = cleaned.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
-  // Standardize "t0 bhimani" variants
-  if (cleaned.includes('bhimani')) {
-    return 't0 bhimani';
-  }
-  if (cleaned === 't7k' || cleaned === 't 7k') {
-    return 't7k';
-  }
-  return cleaned;
-}
-
-/**
- * Resolves a category string against canonical entries defined in Admin Console:
- * - Matches normalized key
- * - First checks Admin Console / config list
- * - Falls back to known canonical standards (e.g. 'T0 Bhimani', 'T7k', 'T1'..'T8')
- * - Falls back to raw trimmed string
- */
-export function resolveCanonicalCategory(
-  rawCat: string | undefined | null,
-  canonicalList: string[] = []
-): string {
-  if (!rawCat || typeof rawCat !== 'string') return '';
-  const trimmed = rawCat.trim();
-  if (!trimmed) return '';
-  const normKey = normalizeCategoryKey(trimmed);
-
-  // 1. Highest priority: Defined canonical entry in canonicalList
-  const adminMatch = canonicalList.find((c) => normalizeCategoryKey(c) === normKey);
-  if (adminMatch) {
-    // If adminMatch is a known standard like T0 Bhimani or T7k, return clean standard casing
-    if (normKey === 't0 bhimani') return 'T0 Bhimani';
-    if (normKey === 't7k') return 'T7k';
-    return adminMatch;
-  }
-
-  // 2. Standard canonical formatting for well-known tier names
-  if (normKey === 't0 bhimani') return 'T0 Bhimani';
-  if (normKey === 't7k') return 'T7k';
-  const tierMatch = normKey.match(/^t(\d+)(.*)$/);
-  if (tierMatch) {
-    const num = tierMatch[1];
-    const suffix = tierMatch[2].trim();
-    if (!suffix) return `T${num}`;
-    return `T${num} ${suffix.charAt(0).toUpperCase() + suffix.slice(1)}`;
-  }
-
-  return trimmed;
-}
 
 export interface DynamicTaxonomyState {
   canonicalScopes: string[];
@@ -223,111 +28,383 @@ export interface DynamicTaxonomyState {
   getScopeBreakdown: (raw: string) => string[];
 }
 
+export function normalizeTokenKey(raw: any): string {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .trim();
+}
+
+export function normalizeCategoryKey(raw: any): string {
+  let s = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[_\-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s) return '';
+  s = s.replace(/^to(\s+[a-z0-9])/i, 't0$1');
+  s = s.replace(/^t[\s\-_]+(\d+k?)\b/i, 't$1');
+  s = s.replace(/^tier[\s\-_]+(\d+[a-z0-9]*)\b/i, 't$1');
+  return s.trim();
+}
+
+export function resolveCanonicalCategory(raw: any, knownCategories?: string[]): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  const norm = normalizeCategoryKey(trimmed);
+
+  if (Array.isArray(knownCategories) && knownCategories.length > 0) {
+    const matched = knownCategories.find((c) => normalizeCategoryKey(c) === norm);
+    if (matched) return matched.trim();
+  }
+
+  if (norm === 't0 bhimani') return 'T0 Bhimani';
+  if (norm === 't7k') return 'T7k';
+  const simpleTier = norm.match(/^t(\d+)([a-z]*)$/);
+  if (simpleTier) {
+    return `T${simpleTier[1]}${simpleTier[2]}`;
+  }
+
+  return trimmed.replace(/\b\w+/g, (w) => {
+    if (/^t\d+/i.test(w)) return 'T' + w.slice(1).toLowerCase();
+    return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+  });
+}
+
+export function normalizeScopeForComparison(raw: any): string {
+  const str = String(raw || '').trim();
+  if (!str) return '';
+  if (str.includes('+')) {
+    return str
+      .split('+')
+      .map((part) => part.toLowerCase().replace(/[^a-z0-9]/g, ''))
+      .filter(Boolean)
+      .join('+');
+  }
+  return str.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+const SCOPE_SPECIAL_WORDS: Record<string, string> = {
+  cei: 'CEI',
+  ceig: 'CEIG',
+  ifp: 'IFP',
+  pvsyst: 'PVsyst',
+  sld: 'SLD',
+  bom: 'BOM',
+  pe: 'PE',
+  ga: 'GA',
+  staad: 'STAAD',
+  kw: 'kW',
+  mw: 'MW',
+  bop: 'BOP'
+};
+
+function formatSingleScopeCasing(rawPart: string): string {
+  const trimmed = rawPart.trim().replace(/\s+/g, ' ');
+  if (!trimmed) return '';
+  const comp = normalizeTokenKey(trimmed);
+  if (comp === 'predesign') return 'Pre-Design';
+  if (comp === 'predesignapartment') return 'Pre-Design Apartment';
+  if (comp === 'postdesign') return 'Post-Design';
+  if (comp === 'pvsyst') return 'PVsyst';
+  if (comp === 'ceilayouts' || comp === 'ceilayout') return 'CEI Layouts';
+  if (comp === 'ceiglayouts' || comp === 'ceiglayout') return 'CEIG Layouts';
+  if (comp === 'ceig') return 'CEIG';
+  if (comp === 'ifp') return 'IFP';
+  if (comp === 'ifpprocess') return 'IFP Process';
+  if (comp === 'galayout' || comp === 'galayouts') return 'GA Layout';
+  if (comp === 'detailedengineering' || comp === 'detailengineering') return 'Detailed Engineering';
+  if (comp === 'pipecalculation') return 'Pipe Calculation';
+  if (comp === 'asbuilt' || comp === 'asbuiltdrawings') return 'As-Built Drawings';
+
+  return trimmed
+    .split(/([\s\-_]+)/)
+    .map((tok) => {
+      if (/^[\s\-_]+$/.test(tok)) return tok === '_' ? ' ' : tok;
+      const lower = tok.toLowerCase();
+      if (SCOPE_SPECIAL_WORDS[lower]) return SCOPE_SPECIAL_WORDS[lower];
+      return lower.charAt(0).toUpperCase() + lower.slice(1);
+    })
+    .join('');
+}
+
+export function toCanonicalScopeDisplay(
+  raw: any,
+  knownScopes?: Array<string | { name?: string; scope?: string; scopeOfWork?: string }>
+): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+
+  const knownList: string[] = Array.isArray(knownScopes)
+    ? knownScopes
+        .map((item) =>
+          typeof item === 'string'
+            ? item.trim()
+            : String(item?.name || item?.scopeOfWork || item?.scope || '').trim()
+        )
+        .filter(Boolean)
+    : [];
+
+  if (knownList.length > 0) {
+    const targetComp = normalizeScopeForComparison(trimmed);
+    const direct = knownList.find((k) => normalizeScopeForComparison(k) === targetComp);
+    if (direct) return direct;
+  }
+
+  if (trimmed.includes('+')) {
+    return trimmed
+      .split('+')
+      .map((part) => toCanonicalScopeDisplay(part, knownScopes))
+      .filter(Boolean)
+      .join(' + ');
+  }
+
+  return formatSingleScopeCasing(trimmed);
+}
+
+export function resolveCompoundScope(
+  raw: string,
+  scopeCanonicalMap?: Map<string, string>
+): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  if (scopeCanonicalMap && scopeCanonicalMap.size > 0) {
+    const direct =
+      scopeCanonicalMap.get(trimmed.toLowerCase()) ||
+      scopeCanonicalMap.get(normalizeScopeForComparison(trimmed)) ||
+      scopeCanonicalMap.get(normalizeTokenKey(trimmed));
+    if (direct) return direct;
+  }
+  if (trimmed.includes('+')) {
+    return trimmed
+      .split('+')
+      .map((part) => resolveCompoundScope(part, scopeCanonicalMap))
+      .filter(Boolean)
+      .join(' + ');
+  }
+  return toCanonicalScopeDisplay(trimmed);
+}
+
+export function getCompoundScopeBreakdown(
+  raw: string,
+  scopeCanonicalMap?: Map<string, string>
+): string[] {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return [];
+  const separator = trimmed.includes('+') ? '+' : trimmed.includes(',') ? ',' : null;
+  if (!separator) {
+    return [resolveCompoundScope(trimmed, scopeCanonicalMap)];
+  }
+  return trimmed
+    .split(separator)
+    .map((part) => resolveCompoundScope(part, scopeCanonicalMap))
+    .filter(Boolean);
+}
+
+interface TaxonomyStoreSnapshot {
+  dedicatedTaxonomyDoc: any | null;
+  dedicatedConfigDoc: any | null;
+  firestoreScopes: any[];
+  firestoreCategories: any[];
+  firestoreRules: any[];
+  isLoading: boolean;
+}
+
+const initialTaxonomySnapshot: TaxonomyStoreSnapshot = {
+  dedicatedTaxonomyDoc: null,
+  dedicatedConfigDoc: null,
+  firestoreScopes: [],
+  firestoreCategories: [],
+  firestoreRules: [],
+  isLoading: true
+};
+
+let taxonomySnapshot: TaxonomyStoreSnapshot = { ...initialTaxonomySnapshot };
+const taxonomySubscribers = new Set<() => void>();
+let activeFirestoreUnsubs: (() => void)[] = [];
+let activeAuthUnsub: (() => void) | null = null;
+let currentAuthUid: string | null = null;
+
+function notifyTaxonomySubscribers() {
+  taxonomySubscribers.forEach((cb) => {
+    try {
+      cb();
+    } catch {}
+  });
+}
+
+function detachTaxonomyFirestoreListeners() {
+  activeFirestoreUnsubs.forEach((u) => {
+    try {
+      u();
+    } catch {}
+  });
+  activeFirestoreUnsubs = [];
+}
+
+function attachTaxonomyFirestoreListeners() {
+  detachTaxonomyFirestoreListeners();
+  if (!db) {
+    taxonomySnapshot = { ...taxonomySnapshot, isLoading: false };
+    notifyTaxonomySubscribers();
+    return;
+  }
+
+  // 1. Subscribe to /metadata/taxonomies dedicated document (owner-only; permission errors ignored gracefully)
+  try {
+    const unsubMeta = onSnapshot(
+      doc(db, 'metadata', 'taxonomies'),
+      (snapshot) => {
+        if (snapshot.exists()) {
+          taxonomySnapshot = { ...taxonomySnapshot, dedicatedTaxonomyDoc: snapshot.data() };
+          notifyTaxonomySubscribers();
+        }
+      },
+      () => {
+        // Non-fatal fallback for non-owners or missing doc
+      }
+    );
+    activeFirestoreUnsubs.push(unsubMeta);
+  } catch {}
+
+  // 2. Subscribe to /config/pricing dedicated document
+  try {
+    const unsubConfig = onSnapshot(
+      doc(db, 'config', 'pricing'),
+      (snapshot) => {
+        if (snapshot.exists()) {
+          taxonomySnapshot = { ...taxonomySnapshot, dedicatedConfigDoc: snapshot.data() };
+          notifyTaxonomySubscribers();
+        }
+      },
+      () => {}
+    );
+    activeFirestoreUnsubs.push(unsubConfig);
+  } catch {}
+
+  // 3. Subscribe to /scopes collection
+  try {
+    const unsubScopes = onSnapshot(
+      collection(db, COLLECTIONS.SCOPES),
+      (snapshot) => {
+        const list = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+        taxonomySnapshot = { ...taxonomySnapshot, firestoreScopes: list };
+        notifyTaxonomySubscribers();
+      },
+      () => {}
+    );
+    activeFirestoreUnsubs.push(unsubScopes);
+  } catch {}
+
+  // 4. Subscribe to /pricingCategories collection
+  try {
+    const unsubCategories = onSnapshot(
+      collection(db, COLLECTIONS.PRICING_CATEGORIES),
+      (snapshot) => {
+        const list = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+        taxonomySnapshot = { ...taxonomySnapshot, firestoreCategories: list };
+        notifyTaxonomySubscribers();
+      },
+      () => {}
+    );
+    activeFirestoreUnsubs.push(unsubCategories);
+  } catch {}
+
+  // 5. Subscribe to /pricingRules collection
+  try {
+    const unsubRules = onSnapshot(
+      collection(db, COLLECTIONS.PRICING_RULES),
+      (snapshot) => {
+        const list = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+        taxonomySnapshot = { ...taxonomySnapshot, firestoreRules: list, isLoading: false };
+        notifyTaxonomySubscribers();
+      },
+      () => {
+        taxonomySnapshot = { ...taxonomySnapshot, isLoading: false };
+        notifyTaxonomySubscribers();
+      }
+    );
+    activeFirestoreUnsubs.push(unsubRules);
+  } catch {
+    taxonomySnapshot = { ...taxonomySnapshot, isLoading: false };
+    notifyTaxonomySubscribers();
+  }
+}
+
+function subscribeTaxonomyStore(listener: () => void): () => void {
+  taxonomySubscribers.add(listener);
+
+  if (taxonomySubscribers.size === 1) {
+    if (!db) {
+      taxonomySnapshot = { ...taxonomySnapshot, isLoading: false };
+    } else if (auth) {
+      if (auth.currentUser) {
+        currentAuthUid = auth.currentUser.uid;
+        attachTaxonomyFirestoreListeners();
+      }
+      activeAuthUnsub = onAuthStateChanged(auth, (user) => {
+        const nextUid = user?.uid || null;
+        if (!nextUid) {
+          currentAuthUid = null;
+          detachTaxonomyFirestoreListeners();
+          taxonomySnapshot = { ...initialTaxonomySnapshot, isLoading: false };
+          notifyTaxonomySubscribers();
+          return;
+        }
+        if (nextUid !== currentAuthUid || activeFirestoreUnsubs.length === 0) {
+          currentAuthUid = nextUid;
+          attachTaxonomyFirestoreListeners();
+        }
+      });
+    } else {
+      attachTaxonomyFirestoreListeners();
+    }
+  }
+
+  return () => {
+    taxonomySubscribers.delete(listener);
+    if (taxonomySubscribers.size === 0) {
+      detachTaxonomyFirestoreListeners();
+      if (activeAuthUnsub) {
+        activeAuthUnsub();
+        activeAuthUnsub = null;
+      }
+      currentAuthUid = null;
+    }
+  };
+}
+
+export function getSharedPricingCategoriesSnapshot(): any[] {
+  return taxonomySnapshot.firestoreCategories;
+}
+
+export function getSharedPricingRulesSnapshot(): any[] {
+  return taxonomySnapshot.firestoreRules;
+}
+
 /**
- * React Hook: Subscribes to Firestore taxonomy contracts in real-time
+ * React Hook: Subscribes to shared Firestore taxonomy singleton in real-time
  * - Dedicated documents: /metadata/taxonomies, /config/pricing
  * - Dedicated collections: /scopes, /pricingCategories, /pricingRules
  */
 export function useDynamicTaxonomy(externalRules?: any[]): DynamicTaxonomyState {
-  const [dedicatedTaxonomyDoc, setDedicatedTaxonomyDoc] = useState<any | null>(null);
-  const [dedicatedConfigDoc, setDedicatedConfigDoc] = useState<any | null>(null);
-  const [firestoreScopes, setFirestoreScopes] = useState<any[]>([]);
-  const [firestoreCategories, setFirestoreCategories] = useState<any[]>([]);
-  const [firestoreRules, setFirestoreRules] = useState<any[]>([]);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [storeState, setStoreState] = useState<TaxonomyStoreSnapshot>(taxonomySnapshot);
 
   useEffect(() => {
-    if (!db) {
-      setIsLoading(false);
-      return;
-    }
-
-    const unsubs: (() => void)[] = [];
-
-    // 1. Subscribe to /metadata/taxonomies dedicated document
-    try {
-      const unsubMeta = onSnapshot(
-        doc(db, 'metadata', 'taxonomies'),
-        (snapshot) => {
-          if (snapshot.exists()) {
-            setDedicatedTaxonomyDoc(snapshot.data());
-          }
-        },
-        () => {
-          // Graceful fallback if doc does not exist
-        }
-      );
-      unsubs.push(unsubMeta);
-    } catch {
-      // Optional doc
-    }
-
-    // 2. Subscribe to /config/pricing dedicated document
-    try {
-      const unsubConfig = onSnapshot(
-        doc(db, 'config', 'pricing'),
-        (snapshot) => {
-          if (snapshot.exists()) {
-            setDedicatedConfigDoc(snapshot.data());
-          }
-        },
-        () => {
-          // Graceful fallback
-        }
-      );
-      unsubs.push(unsubConfig);
-    } catch {
-      // Optional doc
-    }
-
-    // 3. Subscribe to /scopes collection
-    try {
-      const unsubScopes = onSnapshot(
-        collection(db, COLLECTIONS.SCOPES),
-        (snapshot) => {
-          const list = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
-          setFirestoreScopes(list);
-        },
-        () => {}
-      );
-      unsubs.push(unsubScopes);
-    } catch {}
-
-    // 4. Subscribe to /pricingCategories collection
-    try {
-      const unsubCategories = onSnapshot(
-        collection(db, COLLECTIONS.PRICING_CATEGORIES),
-        (snapshot) => {
-          const list = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
-          setFirestoreCategories(list);
-        },
-        () => {}
-      );
-      unsubs.push(unsubCategories);
-    } catch {}
-
-    // 5. Subscribe to /pricingRules collection
-    try {
-      const unsubRules = onSnapshot(
-        collection(db, COLLECTIONS.PRICING_RULES),
-        (snapshot) => {
-          const list = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
-          setFirestoreRules(list);
-          setIsLoading(false);
-        },
-        () => {
-          setIsLoading(false);
-        }
-      );
-      unsubs.push(unsubRules);
-    } catch {
-      setIsLoading(false);
-    }
-
-    return () => {
-      unsubs.forEach((u) => u());
-    };
+    const sync = () => setStoreState(taxonomySnapshot);
+    sync();
+    return subscribeTaxonomyStore(sync);
   }, []);
+
+  const {
+    dedicatedTaxonomyDoc,
+    dedicatedConfigDoc,
+    firestoreScopes,
+    firestoreCategories,
+    firestoreRules,
+    isLoading
+  } = storeState;
 
   const activeRules = useMemo(() => {
     if (firestoreRules.length > 0) return firestoreRules;

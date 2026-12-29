@@ -22,7 +22,9 @@ export interface WorkforceHubProps {
   users?: any[];
   setUsers?: React.Dispatch<React.SetStateAction<any[]>>;
   clients?: any[];
+  setClients?: React.Dispatch<React.SetStateAction<any[]>>;
   projects?: any[];
+  setProjects?: React.Dispatch<React.SetStateAction<any[]>>;
   isLoading?: boolean;
   onNavigateToSalaryStudio?: (employeeId?: string) => void;
   currentEmail?: string;
@@ -35,7 +37,9 @@ export default function WorkforceHub({
   users: externalUsers,
   setUsers: externalSetUsers,
   clients = [],
+  setClients,
   projects = [],
+  setProjects,
   isLoading = false,
   onNavigateToSalaryStudio,
   currentEmail = 'owner@solarithmdesign.com',
@@ -99,33 +103,33 @@ export default function WorkforceHub({
           </div>
           <div>
             <div className="flex items-center gap-2.5">
-              <h2 className="text-xl font-bold text-gray-900 dark:text-white tracking-wide">Workforce & Organization Hub</h2>
-              <span className="text-xs px-2.5 py-0.5 rounded-full bg-gray-100 dark:bg-[#242424] text-[#D4AF37] border border-gray-200 dark:border-[#3A3A3A] font-mono font-semibold">
+              <h2 className="text-2xl font-bold text-gray-900 dark:text-white tracking-wide">Workforce & Organization Hub</h2>
+              <span className="text-xs px-2.5 py-0.5 rounded-full bg-gray-100 dark:bg-[#242424] text-[#D4AF37] border border-gray-200 dark:border-[#3A3A3A] tabular-nums font-semibold">
                 HRMS v2.6
               </span>
             </div>
-            <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+            <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">
               Centralized employee directory, KYC compliance, departmental governance, and automated payslip engine
             </p>
           </div>
         </div>
 
         {/* Quick KPI Badges */}
-        <div className="flex flex-wrap items-center gap-3 text-xs font-mono">
-          <div className="px-3.5 py-1.5 rounded-xl bg-gray-50 dark:bg-[#1C1C1C] border border-gray-200 dark:border-[#2C2C2C]">
-            <span className="text-[10px] text-gray-500 block">TOTAL STAFF</span>
-            <span className="font-bold text-gray-900 dark:text-white text-sm">{stats.totalStaff}</span>
-            <span className="text-[10px] text-emerald-600 dark:text-emerald-400 ml-1">({stats.activeStaff} Active)</span>
+        <div className="flex flex-wrap items-center gap-3 text-sm tabular-nums">
+          <div className="px-4 py-2 rounded-xl bg-gray-50 dark:bg-[#1C1C1C] border border-gray-200 dark:border-[#2C2C2C]">
+            <span className="text-xs font-medium text-gray-500 block">TOTAL STAFF</span>
+            <span className="font-bold text-gray-900 dark:text-white text-xl">{stats.totalStaff}</span>
+            <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400 ml-1.5">({stats.activeStaff} Active)</span>
           </div>
 
-          <div className="px-3.5 py-1.5 rounded-xl bg-gray-50 dark:bg-[#1C1C1C] border border-gray-200 dark:border-[#2C2C2C]">
-            <span className="text-[10px] text-gray-500 block">DEPARTMENTS</span>
-            <span className="font-bold text-[#D4AF37] text-sm">{stats.totalDepartments} Units</span>
+          <div className="px-4 py-2 rounded-xl bg-gray-50 dark:bg-[#1C1C1C] border border-gray-200 dark:border-[#2C2C2C]">
+            <span className="text-xs font-medium text-gray-500 block">DEPARTMENTS</span>
+            <span className="font-bold text-[#D4AF37] text-xl">{stats.totalDepartments} Units</span>
           </div>
 
-          <div className="px-3.5 py-1.5 rounded-xl bg-gray-50 dark:bg-[#1C1C1C] border border-gray-200 dark:border-[#2C2C2C]">
-            <span className="text-[10px] text-gray-500 block">PAYROLL COMMITMENT</span>
-            <span className="font-bold text-emerald-600 dark:text-green-400 text-sm">
+          <div className="px-4 py-2 rounded-xl bg-gray-50 dark:bg-[#1C1C1C] border border-gray-200 dark:border-[#2C2C2C]">
+            <span className="text-xs font-medium text-gray-500 block">PAYROLL COMMITMENT</span>
+            <span className="font-bold text-emerald-600 dark:text-green-400 text-xl">
               ₹{stats.totalMonthlyPayroll.toLocaleString('en-IN')}/mo
             </span>
           </div>
@@ -138,7 +142,7 @@ export default function WorkforceHub({
           {/* Sub-Tab A: Employee Directory & HRMS */}
           <button
             onClick={() => setActiveSubTab('employees')}
-            className={`flex items-center space-x-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all ${
+            className={`flex items-center space-x-2 px-4 py-2.5 rounded-xl text-sm font-bold transition-all ${
               activeSubTab === 'employees'
                 ? 'bg-[#D4AF37] text-black shadow-lg shadow-[#D4AF37]/20'
                 : 'bg-gray-100 dark:bg-[#181818] text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-200 dark:hover:bg-[#222222] border border-gray-300 dark:border-[#2B2B2B]'
@@ -151,7 +155,7 @@ export default function WorkforceHub({
           {/* Sub-Tab B: Department Management */}
           <button
             onClick={() => setActiveSubTab('departments')}
-            className={`flex items-center space-x-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all ${
+            className={`flex items-center space-x-2 px-4 py-2.5 rounded-xl text-sm font-bold transition-all ${
               activeSubTab === 'departments'
                 ? 'bg-[#D4AF37] text-black shadow-lg shadow-[#D4AF37]/20'
                 : 'bg-gray-100 dark:bg-[#181818] text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-200 dark:hover:bg-[#222222] border border-gray-300 dark:border-[#2B2B2B]'
@@ -163,14 +167,14 @@ export default function WorkforceHub({
         </div>
 
         {activeSubTab === 'employees' && targetDeptFilter !== 'all' && (
-          <div className="flex items-center space-x-2 text-xs">
+          <div className="flex items-center space-x-2 text-sm">
             <span className="text-gray-500 dark:text-gray-400">Filtered by:</span>
-            <span className="px-2 py-0.5 rounded bg-gray-100 dark:bg-[#242424] text-[#D4AF37] border border-gray-200 dark:border-[#333333] font-semibold">
+            <span className="px-2.5 py-0.5 rounded bg-gray-100 dark:bg-[#242424] text-[#D4AF37] border border-gray-200 dark:border-[#333333] font-semibold">
               {targetDeptFilter}
             </span>
             <button
               onClick={() => setTargetDeptFilter('all')}
-              className="text-gray-400 hover:text-gray-700 dark:hover:text-white text-[11px]"
+              className="text-gray-400 hover:text-gray-700 dark:hover:text-white text-xs font-semibold"
             >
               Reset
             </button>
@@ -183,6 +187,10 @@ export default function WorkforceHub({
         <EmployeeHRMSTab
           users={users}
           setUsers={setUsers}
+          clients={clients}
+          setClients={setClients}
+          projects={projects}
+          setProjects={setProjects}
           isLoading={isLoading}
           initialDepartmentFilter={targetDeptFilter}
           onNavigateToSalaryStudio={onNavigateToSalaryStudio}

@@ -2,7 +2,8 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { doc, onSnapshot, setDoc } from 'firebase/firestore';
-import { db } from '@/src/lib/firebase';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth, db } from '@/src/lib/firebase';
 import { safeStringIdentifier } from '@/src/lib/projectUtils';
 
 export const COMPANY_STORAGE_KEYS = {
@@ -159,53 +160,121 @@ export function getInitialCompanySettings(): CompanySettings {
   }
 }
 
-export function useCompanySettings() {
-  const [companySettings, setCompanySettings] = useState<CompanySettings>(() => {
-    return getInitialCompanySettings();
-  });
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+interface CompanySettingsStoreState {
+  companySettings: CompanySettings;
+  isLoading: boolean;
+}
 
-  // 1. Establish real-time Firestore synchronization with /metadata/companySettings
-  useEffect(() => {
-    if (!db) {
-      setIsLoading(false);
-      return;
-    }
+let companySettingsStore: CompanySettingsStoreState = {
+  companySettings: getInitialCompanySettings(),
+  isLoading: true
+};
 
+const companySettingsSubscribers = new Set<() => void>();
+let companyDocUnsub: (() => void) | null = null;
+let companyAuthUnsub: (() => void) | null = null;
+let companyCurrentUid: string | null = null;
+
+function notifyCompanySettingsSubscribers() {
+  companySettingsSubscribers.forEach((cb) => {
     try {
-      const docRef = doc(db, 'metadata', 'companySettings');
-      const unsubscribe = onSnapshot(
-        docRef,
-        (snap) => {
-          if (snap.exists()) {
-            const cloudData = snap.data();
-            const normalized = normalizeCompanySettings(cloudData);
-            setCompanySettings(normalized);
-            // Cache to localStorage for offline readiness
-            try {
-              localStorage.setItem(
-                COMPANY_STORAGE_KEYS.companySettings,
-                JSON.stringify(normalized)
-              );
-            } catch {
-              // ignore storage write errors
-            }
-          }
-          setIsLoading(false);
-        },
-        (err) => {
-          console.warn('[useCompanySettings] Firestore onSnapshot warning:', err);
-          setIsLoading(false);
-        }
-      );
+      cb();
+    } catch {}
+  });
+}
 
-      return () => {
-        unsubscribe();
-      };
-    } catch (err) {
-      console.warn('[useCompanySettings] Listener initialization warning:', err);
-      setIsLoading(false);
+function detachCompanySettingsListener() {
+  if (companyDocUnsub) {
+    companyDocUnsub();
+    companyDocUnsub = null;
+  }
+}
+
+function attachCompanySettingsListener() {
+  detachCompanySettingsListener();
+  if (!db) {
+    companySettingsStore = { ...companySettingsStore, isLoading: false };
+    notifyCompanySettingsSubscribers();
+    return;
+  }
+  try {
+    const docRef = doc(db, 'metadata', 'companySettings');
+    companyDocUnsub = onSnapshot(
+      docRef,
+      (snap) => {
+        if (snap.exists()) {
+          const normalized = normalizeCompanySettings(snap.data());
+          companySettingsStore = { companySettings: normalized, isLoading: false };
+          try {
+            localStorage.setItem(COMPANY_STORAGE_KEYS.companySettings, JSON.stringify(normalized));
+          } catch {}
+        } else {
+          companySettingsStore = { ...companySettingsStore, isLoading: false };
+        }
+        notifyCompanySettingsSubscribers();
+      },
+      () => {
+        companySettingsStore = { ...companySettingsStore, isLoading: false };
+        notifyCompanySettingsSubscribers();
+      }
+    );
+  } catch {
+    companySettingsStore = { ...companySettingsStore, isLoading: false };
+    notifyCompanySettingsSubscribers();
+  }
+}
+
+function subscribeCompanySettingsStore(listener: () => void): () => void {
+  companySettingsSubscribers.add(listener);
+
+  if (companySettingsSubscribers.size === 1) {
+    if (!db) {
+      companySettingsStore = { ...companySettingsStore, isLoading: false };
+    } else if (auth) {
+      if (auth.currentUser) {
+        companyCurrentUid = auth.currentUser.uid;
+        attachCompanySettingsListener();
+      }
+      companyAuthUnsub = onAuthStateChanged(auth, (user) => {
+        const nextUid = user?.uid || null;
+        if (!nextUid) {
+          companyCurrentUid = null;
+          detachCompanySettingsListener();
+          companySettingsStore = { ...companySettingsStore, isLoading: false };
+          notifyCompanySettingsSubscribers();
+          return;
+        }
+        if (nextUid !== companyCurrentUid || !companyDocUnsub) {
+          companyCurrentUid = nextUid;
+          attachCompanySettingsListener();
+        }
+      });
+    } else {
+      attachCompanySettingsListener();
     }
+  }
+
+  return () => {
+    companySettingsSubscribers.delete(listener);
+    if (companySettingsSubscribers.size === 0) {
+      detachCompanySettingsListener();
+      if (companyAuthUnsub) {
+        companyAuthUnsub();
+        companyAuthUnsub = null;
+      }
+      companyCurrentUid = null;
+    }
+  };
+}
+
+export function useCompanySettings() {
+  const [storeState, setStoreState] = useState<CompanySettingsStoreState>(companySettingsStore);
+
+  // 1. Subscribe to shared real-time Firestore singleton for /metadata/companySettings
+  useEffect(() => {
+    const sync = () => setStoreState(companySettingsStore);
+    sync();
+    return subscribeCompanySettingsStore(sync);
   }, []);
 
   // 2. Local window storage synchronization across tabs
@@ -213,7 +282,8 @@ export function useCompanySettings() {
     const handleStorageChange = (e: any) => {
       if (e?.detail) {
         const normalized = normalizeCompanySettings(e.detail);
-        setCompanySettings(normalized);
+        companySettingsStore = { ...companySettingsStore, companySettings: normalized };
+        notifyCompanySettingsSubscribers();
       }
     };
     window.addEventListener('solarithm_company_settings_changed', handleStorageChange);
@@ -226,26 +296,17 @@ export function useCompanySettings() {
   const saveCompanySettings = useCallback(async (newSettings: CompanySettings) => {
     const sanitized = normalizeCompanySettings({
       ...newSettings,
-      updatedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
     });
 
-    // Optimistic local update
-    setCompanySettings(sanitized);
+    companySettingsStore = { ...companySettingsStore, companySettings: sanitized };
+    notifyCompanySettingsSubscribers();
 
-    // Save to localStorage for instant client response and offline fallback
     try {
-      localStorage.setItem(
-        COMPANY_STORAGE_KEYS.companySettings,
-        JSON.stringify(sanitized)
-      );
-      window.dispatchEvent(
-        new CustomEvent('solarithm_company_settings_changed', { detail: sanitized })
-      );
-    } catch {
-      // ignore
-    }
+      localStorage.setItem(COMPANY_STORAGE_KEYS.companySettings, JSON.stringify(sanitized));
+      window.dispatchEvent(new CustomEvent('solarithm_company_settings_changed', { detail: sanitized }));
+    } catch {}
 
-    // Persist to Firestore Single Source of Truth at /metadata/companySettings
     if (db) {
       try {
         const docRef = doc(db, 'metadata', 'companySettings');
@@ -257,11 +318,11 @@ export function useCompanySettings() {
     }
   }, []);
 
-  const safeSettings = companySettings || defaultCompanySettings();
+  const safeSettings = storeState.companySettings || defaultCompanySettings();
 
   return {
     companySettings: safeSettings,
     saveCompanySettings,
-    isLoading,
+    isLoading: storeState.isLoading
   };
 }

@@ -28,7 +28,9 @@ import {
   EyeOff,
   Calendar,
   Loader2,
-  Layers
+  Layers,
+  AlertTriangle,
+  ArrowRight
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { collection, deleteDoc, doc, getDocs } from 'firebase/firestore';
@@ -39,6 +41,11 @@ import { formatIndianName, isZeroOrPositive, formatCurrency, parseSafeDate, form
 import {
   provisionUserAndEmployee,
   deleteUserAndEmployeeRecord,
+  findEmployeeLinkedRecords,
+  reassignEmployeeRecordsAndLog,
+  OWNER_FALLBACK_NAME,
+  OWNER_FALLBACK_EMAIL,
+  EmployeeLinkedRecords,
   sanitizeFirestorePayload,
   cleanSpreadsheetText,
   parseSpreadsheetDateToIso,
@@ -46,7 +53,6 @@ import {
   formatExcelStringColumns
 } from '@/src/lib/userService';
 import { useDataCache } from '@/src/components/DataCacheContext';
-import { ConfirmModal } from '@/src/components/ConfirmModal';
 import { useCompanySettings } from '@/src/lib/useCompanySettings';
 import { STANDARD_DEPARTMENTS } from './DepartmentsTab';
 import SearchableSelect from '@/src/components/SearchableSelect';
@@ -118,6 +124,10 @@ export interface AdminEmployee {
 interface EmployeeHRMSTabProps {
   users: any[];
   setUsers?: React.Dispatch<React.SetStateAction<any[]>>;
+  clients?: any[];
+  setClients?: React.Dispatch<React.SetStateAction<any[]>>;
+  projects?: any[];
+  setProjects?: React.Dispatch<React.SetStateAction<any[]>>;
   isLoading?: boolean;
   initialDepartmentFilter?: string;
   onNavigateToSalaryStudio?: (employeeId?: string) => void;
@@ -160,13 +170,21 @@ function safeIdString(value: unknown): string {
 export default function EmployeeHRMSTab({
   users = [],
   setUsers,
+  clients = [],
+  setClients,
+  projects = [],
+  setProjects,
   isLoading = false,
   initialDepartmentFilter = 'all',
   onNavigateToSalaryStudio,
   currentEmail = 'owner@solarithmdesign.com',
   currentRole = 'admin'
 }: EmployeeHRMSTabProps) {
-  const { departments: cachedDepts } = useDataCache();
+  const {
+    departments: cachedDepts,
+    setCachedClients,
+    setCachedProjects
+  } = useDataCache();
   const { companySettings } = useCompanySettings();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -230,9 +248,12 @@ export default function EmployeeHRMSTab({
     status: 'active' as 'active' | 'inactive' | 'on_leave'
   });
 
-  // Delete Confirm Modal State
+  // Delete & Transfer Confirm Modal State
   const [employeeToDelete, setEmployeeToDelete] = useState<AdminEmployee | null>(null);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+  const [isScanningLinks, setIsScanningLinks] = useState(false);
+  const [linkedRecords, setLinkedRecords] = useState<EmployeeLinkedRecords | null>(null);
+  const [replacementDesignerEmail, setReplacementDesignerEmail] = useState<string>(OWNER_FALLBACK_EMAIL);
   const [isDeleting, setIsDeleting] = useState(false);
 
   // A4 Payslip Generator Modal State
@@ -492,7 +513,8 @@ export default function EmployeeHRMSTab({
       const result = await withTimeout(
         provisionUserAndEmployee(db, cleanPayload, {
           existingEmployee: editingEmployee || undefined,
-          authUid: editingEmployee?.authUid || editingEmployee?.uid
+          authUid: editingEmployee?.authUid || editingEmployee?.uid,
+          existingMatches: users
         }),
         20000,
         'Saving employee record timed out. Please try again.'
@@ -555,11 +577,157 @@ export default function EmployeeHRMSTab({
     }
   };
 
-  // Delete Employee Confirmation
+  // Replacement designer options for Delete & Transfer Modal
+  const replacementDesignerOptions = useMemo(() => {
+    const deleteId = employeeToDelete?.id || '';
+    const deleteEmail = String(employeeToDelete?.email || '').trim().toLowerCase();
+    const deleteEmpId = String(employeeToDelete?.empId || '').trim().toUpperCase();
+
+    const base: Array<{ value: string; label: string; name: string; email: string; isDesigner: boolean }> = [
+      {
+        value: OWNER_FALLBACK_EMAIL,
+        label: `${OWNER_FALLBACK_NAME} (Default — ${OWNER_FALLBACK_EMAIL})`,
+        name: OWNER_FALLBACK_NAME,
+        email: OWNER_FALLBACK_EMAIL,
+        isDesigner: false
+      }
+    ];
+
+    const seen = new Set<string>([OWNER_FALLBACK_EMAIL.toLowerCase()]);
+    for (const emp of normalizedEmployees) {
+      if (emp.status === 'inactive' || emp.active === false) continue;
+      if (deleteId && emp.id === deleteId) continue;
+      const emailLower = String(emp.email || '').trim().toLowerCase();
+      if (!emailLower || (deleteEmail && emailLower === deleteEmail)) continue;
+      if (deleteEmpId && String(emp.empId || '').trim().toUpperCase() === deleteEmpId) continue;
+      if (seen.has(emailLower)) continue;
+      seen.add(emailLower);
+
+      const roleText = String(emp.role || '').toLowerCase();
+      const deptText = String(emp.department || '').toLowerCase();
+      const isDesigner =
+        roleText.includes('designer') ||
+        roleText.includes('engineer') ||
+        deptText.includes('design') ||
+        deptText.includes('engineering');
+
+      base.push({
+        value: emailLower,
+        label: `${emp.name} — ${emp.designation || emp.role || 'Staff'} (${emailLower})`,
+        name: emp.name,
+        email: emailLower,
+        isDesigner
+      });
+    }
+
+    const head = base[0];
+    const rest = base.slice(1).sort((a, b) => {
+      if (a.isDesigner !== b.isDesigner) return a.isDesigner ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+    return [head, ...rest];
+  }, [normalizedEmployees, employeeToDelete]);
+
+  // Open Delete & Transfer Modal and scan linked Clients & Projects
+  const handleOpenDeleteModal = async (emp: AdminEmployee) => {
+    setEmployeeToDelete(emp);
+    setLinkedRecords(null);
+    setReplacementDesignerEmail(OWNER_FALLBACK_EMAIL);
+    setIsDeleteModalOpen(true);
+    setIsScanningLinks(true);
+
+    try {
+      const scanResult = await withTimeout(
+        findEmployeeLinkedRecords(db, emp, clients, projects),
+        20000,
+        'Scanning linked clients and projects timed out.'
+      );
+      setLinkedRecords(scanResult);
+    } catch (err: any) {
+      console.error('Error scanning linked employee records:', err);
+      showToast(err?.message || 'Could not scan all linked records. Please retry.', 'error');
+      setLinkedRecords({
+        clients: [],
+        salesProjects: [],
+        designerProjects: [],
+        allMatchedProjects: []
+      });
+    } finally {
+      setIsScanningLinks(false);
+    }
+  };
+
+  // Execute Reassignment + Employee Deletion
   const handleConfirmDelete = async () => {
-    if (!employeeToDelete) return;
+    if (!employeeToDelete || isScanningLinks) return;
     try {
       setIsDeleting(true);
+
+      const selectedOpt =
+        replacementDesignerOptions.find((o) => o.value === replacementDesignerEmail) ||
+        replacementDesignerOptions[0];
+      const replacementDesigner = {
+        name: selectedOpt?.name || OWNER_FALLBACK_NAME,
+        email: selectedOpt?.email || OWNER_FALLBACK_EMAIL
+      };
+
+      let transferSummary = {
+        clientsTransferred: 0,
+        salesProjectsTransferred: 0,
+        designerProjectsReassigned: 0
+      };
+
+      if (
+        linkedRecords &&
+        (linkedRecords.clients.length > 0 || linkedRecords.allMatchedProjects.length > 0)
+      ) {
+        const reassignResult = await withTimeout(
+          reassignEmployeeRecordsAndLog(db, {
+            employee: employeeToDelete,
+            linkedRecords,
+            replacementDesigner,
+            actorEmail: currentEmail,
+            ownerName: OWNER_FALLBACK_NAME,
+            ownerEmail: OWNER_FALLBACK_EMAIL
+          }),
+          30000,
+          'Reassigning linked records timed out.'
+        );
+
+        transferSummary = {
+          clientsTransferred: reassignResult.counts.clientsTransferred,
+          salesProjectsTransferred: reassignResult.counts.salesProjectsTransferred,
+          designerProjectsReassigned: reassignResult.counts.designerProjectsReassigned
+        };
+
+        // Immediately sync local state & DataCacheContext
+        if (reassignResult.updatedClients.length > 0) {
+          const clientPatchMap = new Map(reassignResult.updatedClients.map((u) => [u.id, u.patch]));
+          const applyClientPatches = (prev: any[]) =>
+            prev.map((c) => {
+              const patch = clientPatchMap.get(c.id);
+              return patch ? { ...c, ...patch } : c;
+            });
+          if (setClients) {
+            setClients((prev) => applyClientPatches(prev || []));
+          }
+          setCachedClients((prev) => (prev ? applyClientPatches(prev) : prev));
+        }
+
+        if (reassignResult.updatedProjects.length > 0) {
+          const projectPatchMap = new Map(reassignResult.updatedProjects.map((u) => [u.id, u.patch]));
+          const applyProjectPatches = (prev: any[]) =>
+            prev.map((p) => {
+              const patch = projectPatchMap.get(p.id);
+              return patch ? { ...p, ...patch } : p;
+            });
+          if (setProjects) {
+            setProjects((prev) => applyProjectPatches(prev || []));
+          }
+          setCachedProjects((prev) => (prev ? applyProjectPatches(prev) : prev));
+        }
+      }
+
       await withTimeout(
         deleteUserAndEmployeeRecord(
           db,
@@ -569,7 +737,8 @@ export default function EmployeeHRMSTab({
           {
             empId: employeeToDelete.empId || employeeToDelete.employeeId,
             personalEmail: employeeToDelete.personalEmail || employeeToDelete.personalEmailAddress,
-            officialEmail: employeeToDelete.officialEmail || employeeToDelete.officialWorkEmail
+            officialEmail: employeeToDelete.officialEmail || employeeToDelete.officialWorkEmail,
+            existingMatches: users
           }
         ),
         20000,
@@ -584,12 +753,34 @@ export default function EmployeeHRMSTab({
         action: 'EMPLOYEE_DELETED',
         target: employeeToDelete.empId || employeeToDelete.id,
         actor: currentEmail,
-        details: { name: employeeToDelete.name, email: employeeToDelete.email }
+        details: {
+          name: employeeToDelete.name,
+          email: employeeToDelete.email,
+          reassigned: transferSummary,
+          replacementDesigner
+        }
       });
 
-      showToast(`Deleted employee record for ${employeeToDelete.name}.`, 'info');
+      const parts: string[] = [];
+      if (transferSummary.clientsTransferred > 0) {
+        parts.push(`${transferSummary.clientsTransferred} client(s) to ${OWNER_FALLBACK_NAME}`);
+      }
+      if (transferSummary.salesProjectsTransferred > 0) {
+        parts.push(`${transferSummary.salesProjectsTransferred} sales project(s) to ${OWNER_FALLBACK_NAME}`);
+      }
+      if (transferSummary.designerProjectsReassigned > 0) {
+        parts.push(`${transferSummary.designerProjectsReassigned} designer project(s) to ${replacementDesigner.name}`);
+      }
+
+      showToast(
+        parts.length > 0
+          ? `Deleted ${employeeToDelete.name} and transferred ${parts.join(', ')}.`
+          : `Deleted employee record for ${employeeToDelete.name}.`,
+        parts.length > 0 ? 'success' : 'info'
+      );
       setIsDeleteModalOpen(false);
       setEmployeeToDelete(null);
+      setLinkedRecords(null);
     } catch (err: any) {
       console.error('Error deleting employee:', err);
       showToast(err?.message || 'Failed to delete employee record.', 'error');
@@ -859,7 +1050,7 @@ export default function EmployeeHRMSTab({
       {/* Toast Banner */}
       {toastMessage && (
         <div
-          className={`p-3 rounded-xl text-xs flex items-center space-x-2.5 transition-all shadow-xl ${
+          className={`p-3.5 rounded-xl text-sm flex items-center space-x-2.5 transition-all shadow-xl ${
             toastMessage.type === 'error'
               ? 'bg-rose-950/80 border border-rose-800 text-rose-300'
               : toastMessage.type === 'info'
@@ -879,21 +1070,21 @@ export default function EmployeeHRMSTab({
       {/* Control Banner */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-5 rounded-2xl bg-white dark:bg-[#161616] border border-gray-200 dark:border-[#262626]">
         <div>
-          <h3 className="text-base font-bold text-gray-900 dark:text-white tracking-wide">
+          <h3 className="text-lg font-bold text-gray-900 dark:text-white tracking-wide">
             Employee Directory & KYC Compliance HRMS
           </h3>
-          <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+          <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">
             Full personnel ledger, dual-collection atomic sync, automated payslip generator, and roster ingestion
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
           {/* Deduplication Clean Button */}
           <button
             onClick={handleCleanDuplicateRecords}
-            className="flex items-center space-x-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-gray-700 dark:text-gray-300 bg-gray-100 dark:bg-[#202020] hover:bg-gray-200 dark:hover:bg-[#282828] border border-gray-300 dark:border-[#333333] transition-colors"
+            className="flex items-center space-x-1.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold text-gray-700 dark:text-gray-300 bg-gray-100 dark:bg-[#202020] hover:bg-gray-200 dark:hover:bg-[#282828] border border-gray-300 dark:border-[#333333] transition-colors"
           >
-            <ShieldCheck className="w-3.5 h-3.5 text-[#D4AF37]" />
+            <ShieldCheck className="w-4 h-4 text-[#D4AF37]" />
             <span>Audit Duplicates</span>
           </button>
 
@@ -909,25 +1100,25 @@ export default function EmployeeHRMSTab({
           {/* Import Roster Button */}
           <button
             onClick={() => fileInputRef.current?.click()}
-            className="flex items-center space-x-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-cyan-600 dark:text-cyan-300 bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 transition-colors"
+            className="flex items-center space-x-1.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold text-cyan-600 dark:text-cyan-300 bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 transition-colors"
           >
-            <Upload className="w-3.5 h-3.5" />
+            <Upload className="w-4 h-4" />
             <span>Import Roster</span>
           </button>
 
           {/* Export Roster Button */}
           <button
             onClick={handleExportToExcel}
-            className="flex items-center space-x-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 transition-colors"
+            className="flex items-center space-x-1.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 transition-colors"
           >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <FileSpreadsheet className="w-4 h-4" />
             <span>Export Excel</span>
           </button>
 
           {/* Add Employee CTA */}
           <button
             onClick={handleOpenAddModal}
-            className="flex items-center space-x-1.5 px-4 py-2 rounded-xl text-xs font-bold text-black bg-[#D4AF37] hover:bg-[#E5C158] transition-all shadow-md shadow-[#D4AF37]/20"
+            className="flex items-center space-x-1.5 px-4 py-2.5 rounded-xl text-sm font-bold text-black bg-[#D4AF37] hover:bg-[#E5C158] transition-all shadow-md shadow-[#D4AF37]/20"
           >
             <Plus className="w-4 h-4" />
             <span>Add Employee</span>
@@ -939,13 +1130,13 @@ export default function EmployeeHRMSTab({
       <div className="p-4 rounded-xl bg-white dark:bg-[#161616] border border-gray-200 dark:border-[#242424] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         {/* Search */}
         <div className="relative">
-          <Search className="w-4 h-4 text-gray-400 dark:text-gray-500 absolute left-3 top-2.5" />
+          <Search className="w-4 h-4 text-gray-400 dark:text-gray-500 absolute left-3 top-3" />
           <input
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             placeholder="Search by name, ID, email, PAN, Aadhaar..."
-            className="w-full bg-gray-50 dark:bg-[#1F1F1F] border border-gray-200 dark:border-[#333333] rounded-lg pl-9 pr-3 py-2 text-xs text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-gray-500 focus:outline-none focus:border-[#D4AF37]"
+            className="w-full bg-gray-50 dark:bg-[#1F1F1F] border border-gray-200 dark:border-[#333333] rounded-lg pl-9 pr-3 py-2 text-sm text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-gray-500 focus:outline-none focus:border-[#D4AF37]"
           />
         </div>
 
@@ -1006,19 +1197,19 @@ export default function EmployeeHRMSTab({
       {/* Main Personnel Table */}
       <div className="bg-white dark:bg-[#141414] border border-gray-200 dark:border-[#242424] rounded-2xl overflow-hidden shadow-2xl">
         <div className="responsive-table-container w-full">
-          <table className="w-full text-left text-xs border-collapse min-w-[950px]">
+          <table className="w-full text-left text-sm border-collapse min-w-[1050px]">
             <thead>
-              <tr className="bg-gray-50 dark:bg-[#1C1C1C] border-b border-gray-200 dark:border-[#2A2A2A] text-gray-600 dark:text-gray-400 select-none">
-                <th className="py-3 px-4 font-semibold whitespace-nowrap min-w-[100px]">Emp ID</th>
-                <th className="py-3 px-4 font-semibold whitespace-nowrap min-w-[170px]">Name & Designation</th>
-                <th className="py-3 px-4 font-semibold whitespace-nowrap min-w-[190px]">Work / Personal Email</th>
-                <th className="py-3 px-4 font-semibold whitespace-nowrap min-w-[170px]">Department & Role</th>
-                <th className="py-3 px-4 font-semibold whitespace-nowrap min-w-[160px]">KYC (PAN & Aadhaar)</th>
-                <th className="py-3 px-4 font-semibold whitespace-nowrap min-w-[140px]">Dates (DOJ / DOB)</th>
-                <th className="py-3 px-4 font-semibold whitespace-nowrap min-w-[110px]">Basic Pay</th>
-                <th className="py-3 px-4 font-semibold whitespace-nowrap min-w-[160px]">Bank Details</th>
-                <th className="py-3 px-4 font-semibold whitespace-nowrap min-w-[90px]">Status</th>
-                <th className="py-3 px-4 font-semibold whitespace-nowrap text-right min-w-[110px]">Actions</th>
+              <tr className="bg-gray-50 dark:bg-[#1C1C1C] border-b border-gray-200 dark:border-[#2A2A2A] text-gray-600 dark:text-gray-400 text-xs uppercase tracking-wider select-none">
+                <th className="py-3.5 px-4 font-semibold whitespace-nowrap min-w-[115px]">Emp ID</th>
+                <th className="py-3.5 px-4 font-semibold whitespace-nowrap min-w-[190px]">Name & Designation</th>
+                <th className="py-3.5 px-4 font-semibold whitespace-nowrap min-w-[210px]">Work / Personal Email</th>
+                <th className="py-3.5 px-4 font-semibold whitespace-nowrap min-w-[180px]">Department & Role</th>
+                <th className="py-3.5 px-4 font-semibold whitespace-nowrap min-w-[175px]">KYC (PAN & Aadhaar)</th>
+                <th className="py-3.5 px-4 font-semibold whitespace-nowrap min-w-[145px]">Dates (DOJ / DOB)</th>
+                <th className="py-3.5 px-4 font-semibold whitespace-nowrap min-w-[120px]">Basic Pay</th>
+                <th className="py-3.5 px-4 font-semibold whitespace-nowrap min-w-[175px]">Bank Details</th>
+                <th className="py-3.5 px-4 font-semibold whitespace-nowrap min-w-[95px]">Status</th>
+                <th className="py-3.5 px-4 font-semibold whitespace-nowrap text-right min-w-[130px]">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100 dark:divide-[#202020]">
@@ -1040,51 +1231,51 @@ export default function EmployeeHRMSTab({
                     <tr key={emp.id} className="hover:bg-gray-50 dark:hover:bg-[#1A1A1A] transition-colors">
                       {/* Emp ID */}
                       <td className="py-3.5 px-4">
-                        <span className="font-mono font-bold text-xs text-[#D4AF37] bg-gray-100 dark:bg-[#222222] px-2 py-0.5 rounded border border-gray-200 dark:border-[#333333]">
+                        <span className="tabular-nums font-bold text-xs text-[#D4AF37] bg-gray-100 dark:bg-[#222222] px-2.5 py-1 rounded border border-gray-200 dark:border-[#333333]">
                           {emp.empId}
                         </span>
                       </td>
 
                       {/* Name & Designation */}
                       <td className="py-3.5 px-4">
-                        <div className="font-bold text-gray-900 dark:text-white text-xs tracking-wide">{emp.name}</div>
-                        <div className="text-[11px] text-gray-500 dark:text-gray-400 flex items-center gap-1 mt-0.5">
-                          <Briefcase className="w-3 h-3 text-gray-400 dark:text-gray-500" />
+                        <div className="font-bold text-gray-900 dark:text-white text-sm tracking-wide">{emp.name}</div>
+                        <div className="text-xs text-gray-500 dark:text-gray-400 flex items-center gap-1.5 mt-0.5">
+                          <Briefcase className="w-3.5 h-3.5 text-gray-400 dark:text-gray-500 shrink-0" />
                           <span>{emp.designation}</span>
                         </div>
                       </td>
 
                       {/* Work / Personal Email */}
                       <td className="py-3.5 px-4">
-                        <div className="text-gray-800 dark:text-gray-200 truncate max-w-[170px]" title={emp.email}>
+                        <div className="text-sm text-gray-800 dark:text-gray-200 truncate max-w-[210px]" title={emp.email}>
                           {emp.email}
                         </div>
                         {emp.personalEmailAddress && (
-                          <div className="text-[10px] text-gray-500 truncate max-w-[170px]" title={emp.personalEmailAddress}>
+                          <div className="text-xs text-gray-500 truncate max-w-[210px]" title={emp.personalEmailAddress}>
                             {emp.personalEmailAddress}
                           </div>
                         )}
                         {emp.mobile && (
-                          <div className="text-[10px] text-gray-500 dark:text-gray-400 font-mono mt-0.5">
+                          <div className="text-xs text-gray-500 dark:text-gray-400 tabular-nums mt-0.5">
                             {emp.mobile}
                           </div>
                         )}
                       </td>
 
                       {/* Department & Role */}
-                      <td className="py-3.5 px-4 whitespace-nowrap min-w-[170px]">
-                        <div className="font-medium text-gray-800 dark:text-gray-200 text-xs">{emp.department}</div>
-                        <span className="inline-block mt-1 text-[10px] font-semibold px-2 py-0.5 rounded bg-gray-100 dark:bg-[#242424] text-cyan-600 dark:text-cyan-300 border border-cyan-500/20 dark:border-cyan-800/30">
+                      <td className="py-3.5 px-4 whitespace-nowrap min-w-[180px]">
+                        <div className="font-medium text-gray-800 dark:text-gray-200 text-sm">{emp.department}</div>
+                        <span className="inline-block mt-1 text-xs font-semibold px-2.5 py-0.5 rounded bg-gray-100 dark:bg-[#242424] text-cyan-600 dark:text-cyan-300 border border-cyan-500/20 dark:border-cyan-800/30">
                           {emp.role || 'designer'}
                         </span>
                       </td>
 
                       {/* KYC (PAN & Aadhaar) */}
-                      <td className="py-3.5 px-4 whitespace-nowrap min-w-[160px]">
+                      <td className="py-3.5 px-4 whitespace-nowrap min-w-[175px]">
                         <div className="space-y-1">
                           <div className="flex items-center space-x-1.5">
-                            <span className="text-[10px] text-gray-500">PAN:</span>
-                            <span className="font-mono text-[11px] text-gray-800 dark:text-gray-200">
+                            <span className="text-xs text-gray-500">PAN:</span>
+                            <span className="tabular-nums text-sm text-gray-800 dark:text-gray-200">
                               {emp.pan
                                 ? isKycRevealed
                                   ? emp.pan
@@ -1104,14 +1295,14 @@ export default function EmployeeHRMSTab({
                                 className="text-gray-500 hover:text-white"
                                 title="Toggle KYC Visibility"
                               >
-                                {isKycRevealed ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                                {isKycRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                               </button>
                             )}
                           </div>
 
                           <div className="flex items-center space-x-1.5">
-                            <span className="text-[10px] text-gray-500">UID:</span>
-                            <span className="font-mono text-[10px] text-gray-400">
+                            <span className="text-xs text-gray-500">UID:</span>
+                            <span className="tabular-nums text-xs text-gray-400">
                               {emp.aadhaarCardNumber
                                 ? isKycRevealed
                                   ? emp.aadhaarCardNumber
@@ -1123,32 +1314,32 @@ export default function EmployeeHRMSTab({
                       </td>
 
                       {/* Dates (DOJ / DOB) */}
-                      <td className="py-3.5 px-4 whitespace-nowrap min-w-[140px]">
-                        <div className="space-y-0.5 text-[11px]">
+                      <td className="py-3.5 px-4 whitespace-nowrap min-w-[145px]">
+                        <div className="space-y-0.5 text-sm">
                           <div className="text-gray-700 dark:text-gray-300">
-                            <span className="text-gray-400 dark:text-gray-500 text-[10px]">DOJ: </span>
-                            <span className="font-mono">{formatSafeTableDate(emp.dateOfJoining, '—')}</span>
+                            <span className="text-gray-400 dark:text-gray-500 text-xs">DOJ: </span>
+                            <span className="tabular-nums">{formatSafeTableDate(emp.dateOfJoining, '—')}</span>
                           </div>
                           {emp.dateOfBirth && emp.dateOfBirth !== '—' && emp.dateOfBirth !== '[object Object]' && (
-                            <div className="text-gray-500 dark:text-gray-400 text-[10px]">
+                            <div className="text-gray-500 dark:text-gray-400 text-xs">
                               <span className="text-gray-400 dark:text-gray-500">DOB: </span>
-                              <span className="font-mono">{formatSafeTableDate(emp.dateOfBirth, '')}</span>
+                              <span className="tabular-nums">{formatSafeTableDate(emp.dateOfBirth, '')}</span>
                             </div>
                           )}
                         </div>
                       </td>
 
                       {/* Basic Pay */}
-                      <td className="py-3.5 px-4 whitespace-nowrap min-w-[110px] font-mono font-bold text-xs text-emerald-600 dark:text-emerald-400">
+                      <td className="py-3.5 px-4 whitespace-nowrap min-w-[120px] tabular-nums font-bold text-sm text-emerald-600 dark:text-emerald-400">
                         {emp.basic ? `₹${emp.basic.toLocaleString('en-IN')}` : '—'}
                       </td>
 
                       {/* Bank Details */}
-                      <td className="py-3.5 px-4 whitespace-nowrap min-w-[160px]">
+                      <td className="py-3.5 px-4 whitespace-nowrap min-w-[175px]">
                         {emp.bankName ? (
                           <div className="space-y-0.5">
-                            <div className="text-[11px] font-semibold text-gray-800 dark:text-gray-300">{emp.bankName}</div>
-                            <div className="flex items-center space-x-1.5 font-mono text-[10px] text-gray-500 dark:text-gray-400">
+                            <div className="text-sm font-semibold text-gray-800 dark:text-gray-300">{emp.bankName}</div>
+                            <div className="flex items-center space-x-1.5 tabular-nums text-xs text-gray-500 dark:text-gray-400">
                               <span>
                                 {isBankRevealed
                                   ? emp.accountNumber
@@ -1166,11 +1357,11 @@ export default function EmployeeHRMSTab({
                                 className="text-gray-400 hover:text-gray-900 dark:hover:text-white"
                                 title="Toggle Bank Visibility"
                               >
-                                {isBankRevealed ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                                {isBankRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                               </button>
                             </div>
                             {emp.ifscCode && (
-                              <div className="font-mono text-[9px] text-gray-400 dark:text-gray-500">{emp.ifscCode}</div>
+                              <div className="tabular-nums text-xs text-gray-400 dark:text-gray-500">{emp.ifscCode}</div>
                             )}
                           </div>
                         ) : (
@@ -1179,13 +1370,13 @@ export default function EmployeeHRMSTab({
                       </td>
 
                       {/* Status */}
-                      <td className="py-3.5 px-4 whitespace-nowrap min-w-[90px]">
+                      <td className="py-3.5 px-4 whitespace-nowrap min-w-[95px]">
                         {emp.status === 'active' || emp.active !== false ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-green-500/10 text-green-600 dark:text-green-400 border border-green-500/20">
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-green-500/10 text-green-600 dark:text-green-400 border border-green-500/20">
                             Active
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-gray-500/10 text-gray-400 border border-gray-500/20">
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-gray-500/10 text-gray-400 border border-gray-500/20">
                             Inactive
                           </span>
                         )}
@@ -1198,7 +1389,7 @@ export default function EmployeeHRMSTab({
                           <button
                             onClick={() => handleOpenPayslip(emp)}
                             title="Generate A4 Payslip"
-                            className="p-1.5 rounded-lg text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/10 transition-colors"
+                            className="p-2 rounded-lg text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/10 transition-colors"
                           >
                             <FileText className="w-4 h-4" />
                           </button>
@@ -1207,7 +1398,7 @@ export default function EmployeeHRMSTab({
                           <button
                             onClick={() => handleRequestPasswordReset(emp)}
                             title="Request Password Reset Approval"
-                            className="p-1.5 rounded-lg text-amber-400 hover:text-amber-300 hover:bg-amber-500/10 transition-colors"
+                            className="p-2 rounded-lg text-amber-400 hover:text-amber-300 hover:bg-amber-500/10 transition-colors"
                           >
                             <KeyRound className="w-4 h-4" />
                           </button>
@@ -1216,19 +1407,16 @@ export default function EmployeeHRMSTab({
                           <button
                             onClick={() => handleOpenEditModal(emp)}
                             title="Edit Personnel Record"
-                            className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-[#252525] transition-colors"
+                            className="p-2 rounded-lg text-gray-400 hover:text-white hover:bg-[#252525] transition-colors"
                           >
                             <Edit className="w-4 h-4" />
                           </button>
 
                           {/* Delete Employee */}
                           <button
-                            onClick={() => {
-                              setEmployeeToDelete(emp);
-                              setIsDeleteModalOpen(true);
-                            }}
-                            title="Delete Employee"
-                            className="p-1.5 rounded-lg text-gray-500 hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                            onClick={() => handleOpenDeleteModal(emp)}
+                            title="Delete & Transfer Employee Records"
+                            className="p-2 rounded-lg text-gray-500 hover:text-red-400 hover:bg-red-500/10 transition-colors"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -1250,7 +1438,7 @@ export default function EmployeeHRMSTab({
             <div className="shrink-0 flex items-center justify-between px-5 py-3.5 border-b border-[#242424] bg-[#181818]">
               <div className="flex items-center space-x-2.5">
                 <Users className="w-5 h-5 text-[#D4AF37]" />
-                <h3 className="text-base font-bold text-white tracking-wide">
+                <h3 className="text-lg font-bold text-white tracking-wide">
                   {editingEmployee ? `Edit Personnel: ${editingEmployee.name}` : 'Provision New Staff Member'}
                 </h3>
               </div>
@@ -1264,9 +1452,9 @@ export default function EmployeeHRMSTab({
             </div>
 
             <form onSubmit={handleSaveEmployee} className="flex-1 min-h-0 flex flex-col overflow-hidden">
-              <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
+              <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-5">
                 {modalError && (
-                  <div className="p-3 bg-red-950/60 border border-red-800/60 rounded-xl flex items-center space-x-2.5 text-red-300 text-xs">
+                  <div className="p-3 bg-red-950/60 border border-red-800/60 rounded-xl flex items-center space-x-2.5 text-red-300 text-sm">
                     <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
                     <span>{modalError}</span>
                   </div>
@@ -1276,9 +1464,9 @@ export default function EmployeeHRMSTab({
                 <h4 className="text-xs font-bold text-[#D4AF37] uppercase tracking-wider mb-3">
                   1. Identification & Official Assignment
                 </h4>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
                   <div>
-                    <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                    <label className="block text-xs font-medium text-gray-300 mb-1.5">
                       Employee ID <span className="text-red-400">*</span>
                     </label>
                     <input
@@ -1287,12 +1475,12 @@ export default function EmployeeHRMSTab({
                       value={formData.empId}
                       onChange={(e) => setFormData((prev) => ({ ...prev, empId: e.target.value }))}
                       placeholder="SDM-EMP-001"
-                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2 text-xs font-mono font-bold text-[#D4AF37] focus:outline-none focus:border-[#D4AF37]"
+                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2.5 text-sm tabular-nums font-bold text-[#D4AF37] focus:outline-none focus:border-[#D4AF37]"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                    <label className="block text-xs font-medium text-gray-300 mb-1.5">
                       Full Legal Name <span className="text-red-400">*</span>
                     </label>
                     <input
@@ -1301,12 +1489,12 @@ export default function EmployeeHRMSTab({
                       value={formData.name}
                       onChange={(e) => setFormData((prev) => ({ ...prev, name: e.target.value }))}
                       placeholder="e.g. Ramesh Patel"
-                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-[#D4AF37]"
+                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2.5 text-sm text-white focus:outline-none focus:border-[#D4AF37]"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                    <label className="block text-xs font-medium text-gray-300 mb-1.5">
                       Official Work Email <span className="text-red-400">*</span>
                     </label>
                     <input
@@ -1315,13 +1503,13 @@ export default function EmployeeHRMSTab({
                       value={formData.email}
                       onChange={(e) => setFormData((prev) => ({ ...prev, email: e.target.value }))}
                       placeholder="ramesh.patel@solarithmdesign.com"
-                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-[#D4AF37]"
+                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2.5 text-sm text-white focus:outline-none focus:border-[#D4AF37]"
                     />
                   </div>
 
                   {/* Department & Role Dynamic Gatekeeping */}
                   <div>
-                    <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                    <label className="block text-xs font-medium text-gray-300 mb-1.5">
                       Department Assignment <span className="text-red-400">*</span>
                     </label>
                     <SearchableSelect
@@ -1347,7 +1535,7 @@ export default function EmployeeHRMSTab({
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                    <label className="block text-xs font-medium text-gray-300 mb-1.5">
                       Assigned System Role (Gated by Dept)
                     </label>
                     <SearchableSelect
@@ -1364,7 +1552,7 @@ export default function EmployeeHRMSTab({
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                    <label className="block text-xs font-medium text-gray-300 mb-1.5">
                       Job Designation
                     </label>
                     <input
@@ -1372,7 +1560,7 @@ export default function EmployeeHRMSTab({
                       value={formData.designation}
                       onChange={(e) => setFormData((prev) => ({ ...prev, designation: e.target.value }))}
                       placeholder="e.g. Senior Solar Engineer"
-                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-[#D4AF37]"
+                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2.5 text-sm text-white focus:outline-none focus:border-[#D4AF37]"
                     />
                   </div>
                 </div>
@@ -1383,9 +1571,9 @@ export default function EmployeeHRMSTab({
                 <h4 className="text-xs font-bold text-[#D4AF37] uppercase tracking-wider mb-3">
                   2. KYC & Compliance Mandates
                 </h4>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
                   <div>
-                    <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                    <label className="block text-xs font-medium text-gray-300 mb-1.5">
                       PAN Card Number (10 Chars)
                     </label>
                     <input
@@ -1394,12 +1582,12 @@ export default function EmployeeHRMSTab({
                       value={formData.pan}
                       onChange={(e) => setFormData((prev) => ({ ...prev, pan: e.target.value.toUpperCase() }))}
                       placeholder="ABCDE1234F"
-                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2 text-xs font-mono uppercase text-white focus:outline-none focus:border-[#D4AF37]"
+                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2.5 text-sm tabular-nums uppercase text-white focus:outline-none focus:border-[#D4AF37]"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                    <label className="block text-xs font-medium text-gray-300 mb-1.5">
                       Aadhaar Card (12 Digits)
                     </label>
                     <input
@@ -1410,12 +1598,12 @@ export default function EmployeeHRMSTab({
                         setFormData((prev) => ({ ...prev, aadhaarCardNumber: e.target.value.replace(/\D/g, '') }))
                       }
                       placeholder="123456789012"
-                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-[#D4AF37]"
+                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2.5 text-sm tabular-nums text-white focus:outline-none focus:border-[#D4AF37]"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                    <label className="block text-xs font-medium text-gray-300 mb-1.5">
                       Personal Email Address
                     </label>
                     <input
@@ -1423,12 +1611,12 @@ export default function EmployeeHRMSTab({
                       value={formData.personalEmailAddress}
                       onChange={(e) => setFormData((prev) => ({ ...prev, personalEmailAddress: e.target.value }))}
                       placeholder="personal@gmail.com"
-                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-[#D4AF37]"
+                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2.5 text-sm text-white focus:outline-none focus:border-[#D4AF37]"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                    <label className="block text-xs font-medium text-gray-300 mb-1.5">
                       Phone / Mobile
                     </label>
                     <input
@@ -1436,12 +1624,12 @@ export default function EmployeeHRMSTab({
                       value={formData.mobile}
                       onChange={(e) => setFormData((prev) => ({ ...prev, mobile: e.target.value }))}
                       placeholder="+91 98765 43210"
-                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-[#D4AF37]"
+                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2.5 text-sm text-white focus:outline-none focus:border-[#D4AF37]"
                     />
                   </div>
 
                   <div className="md:col-span-2">
-                    <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                    <label className="block text-xs font-medium text-gray-300 mb-1.5">
                       Permanent House Address
                     </label>
                     <input
@@ -1449,7 +1637,7 @@ export default function EmployeeHRMSTab({
                       value={formData.houseAddress}
                       onChange={(e) => setFormData((prev) => ({ ...prev, houseAddress: e.target.value }))}
                       placeholder="House No, Street, City, State, PIN"
-                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-[#D4AF37]"
+                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2.5 text-sm text-white focus:outline-none focus:border-[#D4AF37]"
                     />
                   </div>
                 </div>
@@ -1460,9 +1648,9 @@ export default function EmployeeHRMSTab({
                 <h4 className="text-xs font-bold text-[#D4AF37] uppercase tracking-wider mb-3">
                   3. Payroll & Banking Details
                 </h4>
-                <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-3.5">
                   <div>
-                    <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                    <label className="block text-xs font-medium text-gray-300 mb-1.5">
                       Basic Monthly Pay (₹)
                     </label>
                     <input
@@ -1477,12 +1665,12 @@ export default function EmployeeHRMSTab({
                         }));
                       }}
                       placeholder="0"
-                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2 text-xs font-mono font-bold text-green-400 focus:outline-none focus:border-[#D4AF37]"
+                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2.5 text-sm tabular-nums font-bold text-green-400 focus:outline-none focus:border-[#D4AF37]"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-medium text-gray-300 mb-1">Bank Name</label>
+                    <label className="block text-xs font-medium text-gray-300 mb-1.5">Bank Name</label>
                     <SearchableSelect
                       value={formData.bankName}
                       onChange={(val) => setFormData((prev) => ({ ...prev, bankName: val }))}
@@ -1500,25 +1688,25 @@ export default function EmployeeHRMSTab({
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-medium text-gray-300 mb-1">Account Number</label>
+                    <label className="block text-xs font-medium text-gray-300 mb-1.5">Account Number</label>
                     <input
                       type="text"
                       value={formData.accountNumber}
                       onChange={(e) => setFormData((prev) => ({ ...prev, accountNumber: e.target.value }))}
                       placeholder="e.g. 5010023456789"
-                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-[#D4AF37]"
+                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2.5 text-sm tabular-nums text-white focus:outline-none focus:border-[#D4AF37]"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-medium text-gray-300 mb-1">IFSC Code</label>
+                    <label className="block text-xs font-medium text-gray-300 mb-1.5">IFSC Code</label>
                     <input
                       type="text"
                       maxLength={11}
                       value={formData.ifscCode}
                       onChange={(e) => setFormData((prev) => ({ ...prev, ifscCode: e.target.value.toUpperCase() }))}
                       placeholder="HDFC0001234"
-                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2 text-xs font-mono uppercase text-white focus:outline-none focus:border-[#D4AF37]"
+                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2.5 text-sm tabular-nums uppercase text-white focus:outline-none focus:border-[#D4AF37]"
                     />
                   </div>
                 </div>
@@ -1529,28 +1717,28 @@ export default function EmployeeHRMSTab({
                 <h4 className="text-xs font-bold text-[#D4AF37] uppercase tracking-wider mb-3">
                   4. Dates & Employment Milestones
                 </h4>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
                   <div>
-                    <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                    <label className="block text-xs font-medium text-gray-300 mb-1.5">
                       Date of Joining (DOJ)
                     </label>
                     <input
                       type="date"
                       value={formData.dateOfJoining}
                       onChange={(e) => setFormData((prev) => ({ ...prev, dateOfJoining: e.target.value }))}
-                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-[#D4AF37]"
+                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2.5 text-sm text-white focus:outline-none focus:border-[#D4AF37]"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                    <label className="block text-xs font-medium text-gray-300 mb-1.5">
                       Date of Birth (DOB)
                     </label>
                     <input
                       type="date"
                       value={formData.dateOfBirth}
                       onChange={(e) => setFormData((prev) => ({ ...prev, dateOfBirth: e.target.value }))}
-                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-[#D4AF37]"
+                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2.5 text-sm text-white focus:outline-none focus:border-[#D4AF37]"
                     />
                   </div>
                 </div>
@@ -1558,21 +1746,21 @@ export default function EmployeeHRMSTab({
               </div>
 
               {/* Action Buttons */}
-              <div className="shrink-0 px-5 py-3 border-t border-[#242424] bg-[#181818] flex items-center justify-end space-x-3">
+              <div className="shrink-0 px-5 py-3.5 border-t border-[#242424] bg-[#181818] flex items-center justify-end space-x-3">
                 <button
                   type="button"
                   onClick={() => setIsAddEditModalOpen(false)}
                   disabled={isSaving}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold text-gray-300 bg-[#222222] hover:bg-[#2C2C2C]"
+                  className="px-4 py-2.5 rounded-xl text-sm font-semibold text-gray-300 bg-[#222222] hover:bg-[#2C2C2C]"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={isSaving}
-                  className="flex items-center space-x-2 px-5 py-2 rounded-xl text-xs font-bold text-black bg-[#D4AF37] hover:bg-[#E5C158] transition-all shadow-md shadow-[#D4AF37]/20 disabled:opacity-50"
+                  className="flex items-center space-x-2 px-5 py-2.5 rounded-xl text-sm font-bold text-black bg-[#D4AF37] hover:bg-[#E5C158] transition-all shadow-md shadow-[#D4AF37]/20 disabled:opacity-50"
                 >
-                  {isSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                  {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
                   <span>{editingEmployee ? 'Update Personnel' : 'Provision Staff'}</span>
                 </button>
               </div>
@@ -1611,9 +1799,9 @@ export default function EmployeeHRMSTab({
             </div>
 
             {/* Attendance & Adjustment Controls */}
-            <div className="p-4 bg-[#181818] border-b border-[#242424] grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs print:hidden">
+            <div className="p-4 bg-[#181818] border-b border-[#242424] grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm print:hidden">
               <div>
-                <label className="block text-[10px] text-gray-400 mb-1">Month & Year</label>
+                <label className="block text-xs text-gray-400 mb-1">Month & Year</label>
                 <div className="flex gap-1">
                   <SearchableSelect
                     compact
@@ -1632,48 +1820,48 @@ export default function EmployeeHRMSTab({
                     type="number"
                     value={payslipYear}
                     onChange={(e) => setPayslipYear(Number(e.target.value) || 2026)}
-                    className="w-16 bg-[#202020] border border-[#333333] rounded px-2 py-1 text-white font-mono"
+                    className="w-20 bg-[#202020] border border-[#333333] rounded px-2 py-1 text-white tabular-nums"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-[10px] text-gray-400 mb-1">Days Present / Paid</label>
+                <label className="block text-xs text-gray-400 mb-1">Days Present / Paid</label>
                 <div className="flex gap-1">
                   <input
                     type="number"
                     value={daysPresent}
                     onChange={(e) => setDaysPresent(Number(e.target.value) || 0)}
-                    className="w-full bg-[#202020] border border-[#333333] rounded px-2 py-1 text-white font-mono"
+                    className="w-full bg-[#202020] border border-[#333333] rounded px-2 py-1 text-white tabular-nums"
                     title="Days Present"
                   />
                   <input
                     type="number"
                     value={paidLeaves}
                     onChange={(e) => setPaidLeaves(Number(e.target.value) || 0)}
-                    className="w-full bg-[#202020] border border-[#333333] rounded px-2 py-1 text-white font-mono"
+                    className="w-full bg-[#202020] border border-[#333333] rounded px-2 py-1 text-white tabular-nums"
                     title="Paid Leaves"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-[10px] text-gray-400 mb-1">Bonus / Performance (₹)</label>
+                <label className="block text-xs text-gray-400 mb-1">Bonus / Performance (₹)</label>
                 <input
                   type="number"
                   value={bonusAmount}
                   onChange={(e) => setBonusAmount(Number(e.target.value) || 0)}
-                  className="w-full bg-[#202020] border border-[#333333] rounded px-2 py-1 text-green-400 font-mono font-bold"
+                  className="w-full bg-[#202020] border border-[#333333] rounded px-2 py-1 text-green-400 tabular-nums font-bold"
                 />
               </div>
 
               <div>
-                <label className="block text-[10px] text-gray-400 mb-1">TDS / Income Tax (₹)</label>
+                <label className="block text-xs text-gray-400 mb-1">TDS / Income Tax (₹)</label>
                 <input
                   type="number"
                   value={customTdsDeduction}
                   onChange={(e) => setCustomTdsDeduction(Number(e.target.value) || 0)}
-                  className="w-full bg-[#202020] border border-[#333333] rounded px-2 py-1 text-rose-400 font-mono"
+                  className="w-full bg-[#202020] border border-[#333333] rounded px-2 py-1 text-rose-400 tabular-nums"
                 />
               </div>
             </div>
@@ -1872,7 +2060,7 @@ export default function EmployeeHRMSTab({
               </div>
 
               <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4">
-                <p className="text-xs text-gray-400">
+                <p className="text-sm text-gray-400">
                   Review mapped staff records before committing atomic writes to Firestore. Existing duplicates sharing the same work/personal email are automatically merged into the canonical Employee ID.
                 </p>
 
@@ -1881,9 +2069,9 @@ export default function EmployeeHRMSTab({
                     type="checkbox"
                     checked={replaceEntireRoster}
                     onChange={(e) => setReplaceEntireRoster(e.target.checked)}
-                    className="mt-0.5 rounded border-amber-500/50 bg-[#1A1A1A] text-[#D4AF37] focus:ring-[#D4AF37]"
+                    className="mt-1 rounded border-amber-500/50 bg-[#1A1A1A] text-[#D4AF37] focus:ring-[#D4AF37]"
                   />
-                  <div className="text-xs">
+                  <div className="text-sm">
                     <div className="font-bold text-amber-300">
                       Replace Entire Roster (Sync with Excel)
                     </div>
@@ -1895,30 +2083,30 @@ export default function EmployeeHRMSTab({
                 </label>
 
                 <div className="overflow-x-auto border border-[#262626] rounded-xl">
-                  <table className="w-full text-left text-xs border-collapse">
+                  <table className="w-full text-left text-sm border-collapse">
                     <thead>
-                      <tr className="bg-[#1C1C1C] text-gray-400 border-b border-[#262626]">
-                        <th className="p-2.5">Emp ID</th>
-                        <th className="p-2.5">Name</th>
-                        <th className="p-2.5">Official Work Email</th>
-                        <th className="p-2.5">Role</th>
-                        <th className="p-2.5">Department</th>
-                        <th className="p-2.5">Basic</th>
-                        <th className="p-2.5">DOJ</th>
-                        <th className="p-2.5">DOB</th>
+                      <tr className="bg-[#1C1C1C] text-gray-400 text-xs uppercase tracking-wider border-b border-[#262626]">
+                        <th className="py-3.5 px-4">Emp ID</th>
+                        <th className="py-3.5 px-4">Name</th>
+                        <th className="py-3.5 px-4">Official Work Email</th>
+                        <th className="py-3.5 px-4">Role</th>
+                        <th className="py-3.5 px-4">Department</th>
+                        <th className="py-3.5 px-4">Basic</th>
+                        <th className="py-3.5 px-4">DOJ</th>
+                        <th className="py-3.5 px-4">DOB</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#222222] text-gray-300">
                       {importedRows.map((r, i) => (
                         <tr key={i} className="hover:bg-[#1A1A1A]">
-                          <td className="p-2.5 font-mono text-[#D4AF37] whitespace-nowrap">{r.empId}</td>
-                          <td className="p-2.5 font-semibold text-white whitespace-nowrap">{r.name}</td>
-                          <td className="p-2.5 whitespace-nowrap">{r.email || '—'}</td>
-                          <td className="p-2.5 whitespace-nowrap">{r.role}</td>
-                          <td className="p-2.5 whitespace-nowrap">{r.department}</td>
-                          <td className="p-2.5 font-mono whitespace-nowrap">₹{r.basic}</td>
-                          <td className="p-2.5 font-mono whitespace-nowrap">{r.dateOfJoining || '—'}</td>
-                          <td className="p-2.5 font-mono whitespace-nowrap">{r.dateOfBirth || '—'}</td>
+                          <td className="py-3.5 px-4 tabular-nums font-semibold text-[#D4AF37] whitespace-nowrap">{r.empId}</td>
+                          <td className="py-3.5 px-4 font-semibold text-white whitespace-nowrap">{r.name}</td>
+                          <td className="py-3.5 px-4 whitespace-nowrap">{r.email || '—'}</td>
+                          <td className="py-3.5 px-4 whitespace-nowrap">{r.role}</td>
+                          <td className="py-3.5 px-4 whitespace-nowrap">{r.department}</td>
+                          <td className="py-3.5 px-4 tabular-nums whitespace-nowrap">₹{r.basic}</td>
+                          <td className="py-3.5 px-4 tabular-nums whitespace-nowrap">{r.dateOfJoining || '—'}</td>
+                          <td className="py-3.5 px-4 tabular-nums whitespace-nowrap">{r.dateOfBirth || '—'}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -1933,7 +2121,7 @@ export default function EmployeeHRMSTab({
                     setIsImportModalOpen(false);
                     setReplaceEntireRoster(false);
                   }}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold text-gray-300 bg-[#222222] hover:bg-[#2C2C2C]"
+                  className="px-4 py-2.5 rounded-xl text-sm font-semibold text-gray-300 bg-[#222222] hover:bg-[#2C2C2C]"
                 >
                   Cancel
                 </button>
@@ -1941,9 +2129,9 @@ export default function EmployeeHRMSTab({
                   type="button"
                   disabled={isImporting}
                   onClick={handleExecuteImport}
-                  className="flex items-center space-x-2 px-5 py-2 rounded-xl text-xs font-bold text-black bg-[#D4AF37] hover:bg-[#E5C158] transition-all disabled:opacity-50"
+                  className="flex items-center space-x-2 px-5 py-2.5 rounded-xl text-sm font-bold text-black bg-[#D4AF37] hover:bg-[#E5C158] transition-all disabled:opacity-50"
                 >
-                  {isImporting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  {isImporting && <Loader2 className="w-4 h-4 animate-spin" />}
                   <span>
                     {replaceEntireRoster ? `Sync & Replace (${importedRows.length} Records)` : `Commit ${importedRows.length} Records`}
                   </span>
@@ -1954,24 +2142,221 @@ export default function EmployeeHRMSTab({
         );
       })()}
 
-      {/* MODAL 4: CONFIRM DELETE */}
-      <ConfirmModal
-        isOpen={isDeleteModalOpen}
-        onClose={() => {
-          setIsDeleteModalOpen(false);
-          setEmployeeToDelete(null);
-        }}
-        onConfirm={handleConfirmDelete}
-        title="Delete Personnel Record"
-        message={
-          employeeToDelete
-            ? `Are you sure you want to permanently delete "${employeeToDelete.name}" (${employeeToDelete.empId})? This action removes records from both /users and /employees.`
-            : 'Are you sure you want to delete this employee?'
-        }
-        confirmText="Delete Personnel"
-        variant="danger"
-        isLoading={isDeleting}
-      />
+      {/* MODAL 4: DELETE & TRANSFER CONFIRMATION MODAL */}
+      {isDeleteModalOpen && employeeToDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/85 backdrop-blur-md">
+          <div className="relative w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden bg-[#141414] border border-red-500/30 rounded-2xl shadow-2xl">
+            {/* Header */}
+            <div className="shrink-0 flex items-center justify-between px-6 py-4 border-b border-[#262626] bg-[#1A1414]">
+              <div className="flex items-center space-x-3">
+                <div className="p-2.5 rounded-xl bg-red-500/15 border border-red-500/30 text-red-400">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-white tracking-wide">
+                    Delete & Transfer Confirmation
+                  </h3>
+                  <p className="text-sm text-gray-400">
+                    {employeeToDelete.name} ({employeeToDelete.empId || employeeToDelete.email})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => {
+                  setIsDeleteModalOpen(false);
+                  setEmployeeToDelete(null);
+                  setLinkedRecords(null);
+                }}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-[#242424] transition-colors disabled:opacity-40"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 space-y-5">
+              <p className="text-sm text-gray-300 leading-relaxed">
+                Deleting <span className="font-bold text-white">{employeeToDelete.name}</span> permanently removes their profile from <span className="font-semibold text-gray-200">/users</span> and <span className="font-semibold text-gray-200">/employees</span>. Any linked clients and projects below will be transferred automatically before deletion.
+              </p>
+
+              {isScanningLinks ? (
+                <div className="flex flex-col items-center justify-center py-10 space-y-3 rounded-xl bg-[#1A1A1A] border border-[#282828]">
+                  <Loader2 className="w-7 h-7 animate-spin text-[#D4AF37]" />
+                  <p className="text-sm font-medium text-gray-300">
+                    Scanning Clients and Projects linked to {employeeToDelete.name}...
+                  </p>
+                </div>
+              ) : linkedRecords ? (
+                <div className="space-y-4">
+                  {/* Summary Counters */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 tabular-nums">
+                    <div className="p-3.5 rounded-xl bg-[#1A1A1A] border border-[#2A2A2A]">
+                      <span className="text-xs font-medium text-gray-400 block">Clients to Transfer</span>
+                      <span className="text-2xl font-bold text-[#D4AF37] mt-0.5 block">
+                        {linkedRecords.clients.length}
+                      </span>
+                      <span className="text-xs text-gray-500">To {OWNER_FALLBACK_NAME}</span>
+                    </div>
+
+                    <div className="p-3.5 rounded-xl bg-[#1A1A1A] border border-[#2A2A2A]">
+                      <span className="text-xs font-medium text-gray-400 block">Projects (Sales)</span>
+                      <span className="text-2xl font-bold text-cyan-400 mt-0.5 block">
+                        {linkedRecords.salesProjects.length}
+                      </span>
+                      <span className="text-xs text-gray-500">To {OWNER_FALLBACK_NAME}</span>
+                    </div>
+
+                    <div className="p-3.5 rounded-xl bg-[#1A1A1A] border border-[#2A2A2A]">
+                      <span className="text-xs font-medium text-gray-400 block">Projects (Designer)</span>
+                      <span className="text-2xl font-bold text-emerald-400 mt-0.5 block">
+                        {linkedRecords.designerProjects.length}
+                      </span>
+                      <span className="text-xs text-gray-500">Reassignable below</span>
+                    </div>
+                  </div>
+
+                  {/* No linked records state */}
+                  {linkedRecords.clients.length === 0 &&
+                    linkedRecords.salesProjects.length === 0 &&
+                    linkedRecords.designerProjects.length === 0 && (
+                      <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center space-x-3 text-sm text-emerald-300">
+                        <CheckCircle2 className="w-5 h-5 shrink-0" />
+                        <span>No linked clients or projects found. Only the employee account will be deleted.</span>
+                      </div>
+                    )}
+
+                  {/* Clients List */}
+                  {linkedRecords.clients.length > 0 && (
+                    <div className="rounded-xl border border-[#2A2A2A] bg-[#181818] overflow-hidden">
+                      <div className="px-4 py-2.5 bg-[#1F1F1F] border-b border-[#2A2A2A] flex items-center justify-between">
+                        <span className="text-sm font-bold text-white">
+                          Clients ({linkedRecords.clients.length})
+                        </span>
+                        <span className="text-xs text-[#D4AF37] font-medium flex items-center gap-1">
+                          <ArrowRight className="w-3.5 h-3.5" />
+                          {OWNER_FALLBACK_NAME}
+                        </span>
+                      </div>
+                      <ul className="max-h-36 overflow-y-auto divide-y divide-[#242424]">
+                        {linkedRecords.clients.map((c) => (
+                          <li key={c.id} className="px-4 py-2.5 text-sm text-gray-200 flex items-center justify-between gap-2">
+                            <span className="font-medium truncate">{c.name}</span>
+                            <span className="text-xs text-gray-500 shrink-0 tabular-nums">{c.id.slice(0, 8)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* Sales Projects List */}
+                  {linkedRecords.salesProjects.length > 0 && (
+                    <div className="rounded-xl border border-[#2A2A2A] bg-[#181818] overflow-hidden">
+                      <div className="px-4 py-2.5 bg-[#1F1F1F] border-b border-[#2A2A2A] flex items-center justify-between">
+                        <span className="text-sm font-bold text-white">
+                          Projects — Sales Person ({linkedRecords.salesProjects.length})
+                        </span>
+                        <span className="text-xs text-cyan-400 font-medium flex items-center gap-1">
+                          <ArrowRight className="w-3.5 h-3.5" />
+                          {OWNER_FALLBACK_NAME}
+                        </span>
+                      </div>
+                      <ul className="max-h-36 overflow-y-auto divide-y divide-[#242424]">
+                        {linkedRecords.salesProjects.map((p) => (
+                          <li key={p.id} className="px-4 py-2.5 text-sm text-gray-200 flex items-center justify-between gap-2">
+                            <span className="font-medium truncate">{p.projectName}</span>
+                            <span className="text-xs text-gray-400 shrink-0 tabular-nums">SR: {p.srNo}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* Designer Projects List + Replacement Dropdown */}
+                  {linkedRecords.designerProjects.length > 0 && (
+                    <div className="rounded-xl border border-[#2A2A2A] bg-[#181818] overflow-hidden">
+                      <div className="px-4 py-2.5 bg-[#1F1F1F] border-b border-[#2A2A2A] flex items-center justify-between">
+                        <span className="text-sm font-bold text-white">
+                          Projects — Assigned Designer ({linkedRecords.designerProjects.length})
+                        </span>
+                        <span className="text-xs text-emerald-400 font-medium">
+                          Includes scope & module assignments
+                        </span>
+                      </div>
+
+                      <div className="p-4 border-b border-[#242424] bg-[#151515]">
+                        <label className="block text-xs font-semibold text-gray-300 mb-1.5">
+                          Reassign Designer Projects To
+                        </label>
+                        <SearchableSelect
+                          value={replacementDesignerEmail}
+                          onChange={setReplacementDesignerEmail}
+                          options={replacementDesignerOptions.map((o) => ({
+                            value: o.value,
+                            label: o.label
+                          }))}
+                          placeholder={`Default: ${OWNER_FALLBACK_NAME}`}
+                          searchPlaceholder="Search active designer..."
+                          triggerClassName="!bg-[#1F1F1F] !border-[#3A3A3A] !text-white"
+                        />
+                      </div>
+
+                      <ul className="max-h-36 overflow-y-auto divide-y divide-[#242424]">
+                        {linkedRecords.designerProjects.map((p) => (
+                          <li key={p.id} className="px-4 py-2.5 text-sm text-gray-200 flex items-center justify-between gap-2">
+                            <span className="font-medium truncate">{p.projectName}</span>
+                            <span className="text-xs text-gray-400 shrink-0 tabular-nums">SR: {p.srNo}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              ) : null}
+            </div>
+
+            {/* Footer */}
+            <div className="shrink-0 flex items-center justify-end space-x-3 px-6 py-4 border-t border-[#262626] bg-[#181818]">
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => {
+                  setIsDeleteModalOpen(false);
+                  setEmployeeToDelete(null);
+                  setLinkedRecords(null);
+                }}
+                className="px-4 py-2.5 rounded-xl text-sm font-semibold text-gray-300 bg-[#222222] hover:bg-[#2C2C2C] disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isScanningLinks || isDeleting}
+                onClick={handleConfirmDelete}
+                className="flex items-center space-x-2 px-5 py-2.5 rounded-xl text-sm font-bold text-white bg-red-600 hover:bg-red-500 transition-all shadow-lg shadow-red-600/20 disabled:opacity-50"
+              >
+                {isDeleting ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Transferring & Deleting...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-4 h-4" />
+                    <span>
+                      {linkedRecords &&
+                      (linkedRecords.clients.length > 0 || linkedRecords.allMatchedProjects.length > 0)
+                        ? 'Transfer & Delete Personnel'
+                        : 'Delete Personnel'}
+                    </span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -17,6 +17,7 @@ import {
   commitChunkedFirestoreWrites,
   BatchWriteOperation
 } from '@/src/lib/excelParser';
+import { useDataCache } from '@/src/components/DataCacheContext';
 import {
   Package,
   Layers,
@@ -269,7 +270,10 @@ export const CANONICAL_DEFAULT_PACKAGE_PLANS: PackagePlanDocument[] = [
 ];
 
 export function PackagePlansMatrix() {
-  const [plans, setPlans] = useState<PackagePlanDocument[]>(CANONICAL_DEFAULT_PACKAGE_PLANS);
+  const { packagePlans: cachedPackagePlans, setCachedPackagePlans } = useDataCache();
+  const [plans, setPlans] = useState<PackagePlanDocument[]>(() =>
+    cachedPackagePlans && cachedPackagePlans.length > 0 ? cachedPackagePlans : CANONICAL_DEFAULT_PACKAGE_PLANS
+  );
   const [scopeFilter, setScopeFilter] = useState<'ALL' | 'Pre-Design' | 'Post-Design'>('ALL');
   const [durationFilter, setDurationFilter] = useState<number | 'ALL'>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'active' | 'inactive'>('ALL');
@@ -280,8 +284,15 @@ export function PackagePlansMatrix() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Listen to Firestore packagePlans
+  // Sync Firestore packagePlans once into DataCacheContext so sub-tab switches reuse cache without re-reading
   useEffect(() => {
+    if (cachedPackagePlans !== null) {
+      if (cachedPackagePlans.length > 0) {
+        setPlans(cachedPackagePlans);
+      }
+      return;
+    }
+    if (!db) return;
     const unsub = onSnapshot(collection(db, COLLECTIONS.PACKAGE_PLANS), (snap) => {
       if (!snap.empty) {
         const loaded: PackagePlanDocument[] = snap.docs.map((d) => {
@@ -303,10 +314,13 @@ export function PackagePlansMatrix() {
           };
         });
         setPlans(loaded);
+        setCachedPackagePlans(loaded);
+      } else {
+        setCachedPackagePlans(CANONICAL_DEFAULT_PACKAGE_PLANS);
       }
     });
     return () => unsub();
-  }, []);
+  }, [cachedPackagePlans, setCachedPackagePlans]);
 
   // Filtered view
   const filteredPlans = useMemo(() => {
@@ -320,8 +334,8 @@ export function PackagePlansMatrix() {
 
   // Inline edit handlers
   const handleUpdateField = (id: string, field: keyof PackagePlanDocument, value: any) => {
-    setPlans((prev) =>
-      prev.map((p) => {
+    setPlans((prev) => {
+      const next = prev.map((p) => {
         if (p.id !== id) return p;
         const updated = { ...p, [field]: value };
         if (field === 'bonusProjects' || field === 'projectsPerMonth' || field === 'durationMonths') {
@@ -332,8 +346,10 @@ export function PackagePlansMatrix() {
           );
         }
         return updated;
-      })
-    );
+      });
+      setCachedPackagePlans(next);
+      return next;
+    });
   };
 
   // Toggle status
@@ -404,6 +420,7 @@ export function PackagePlansMatrix() {
 
       await batch.commit();
       setPlans(CANONICAL_DEFAULT_PACKAGE_PLANS);
+      setCachedPackagePlans(CANONICAL_DEFAULT_PACKAGE_PLANS);
       setStatusNotice({ text: 'All 18 canonical Solarithm package plans seeded to Firestore ✓', type: 'success' });
     } catch (err: any) {
       console.error('Failed to seed plans:', err);
@@ -487,7 +504,9 @@ export function PackagePlansMatrix() {
         const merged = new Map<string, PackagePlanDocument>();
         prev.forEach((p) => merged.set(p.id, p));
         importedMap.forEach((p, id) => merged.set(id, p));
-        return Array.from(merged.values());
+        const next = Array.from(merged.values());
+        setCachedPackagePlans(next);
+        return next;
       });
       setStatusNotice({
         text: `Successfully imported & synced ${importedMap.size} package plan(s) from ${parsed.sheetNames.length} worksheet(s) ✓`,

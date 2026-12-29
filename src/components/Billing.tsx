@@ -18,8 +18,6 @@ import {
   X,
   AlertCircle,
   AlertTriangle,
-  ZoomIn,
-  ZoomOut,
   ChevronDown,
   Download,
   Building2,
@@ -81,7 +79,8 @@ import {
   isZeroOrPositive, 
   safeNumber, 
   safeStringIdentifier,
-  findMatchingInvoicesForProject,
+  createInvoiceProjectIndex,
+  findMatchingInvoicesIndexed,
   evaluateSubscriptionCoverage,
   resolveEffectivePricingCategory,
   findMatchingCapacityRow,
@@ -224,7 +223,6 @@ export default function BillingModule({
     deleteInvoice,
     startNewInvoice,
     loadInvoice,
-    duplicateInvoice,
     updateInvoiceStatus,
     logRevenueForInvoice
   } = useBillingState();
@@ -295,6 +293,37 @@ export default function BillingModule({
     setHistoryCurrentPage(1);
   }, [effectiveHistorySearch, statusFilter, invoiceTypeFilter, salesPersonFilter]);
 
+  const clientLookupMaps = useMemo(() => {
+    const byId = new Map<string, any>();
+    const byLowerName = new Map<string, any>();
+    externalClients.forEach((c) => {
+      if (!c) return;
+      if (c.id) byId.set(String(c.id), c);
+      if (c.clientId) byId.set(String(c.clientId), c);
+      const companyKey = String(c.companyName || '').trim().toLowerCase();
+      if (companyKey && !byLowerName.has(companyKey)) byLowerName.set(companyKey, c);
+      const nameKey = String(c.name || '').trim().toLowerCase();
+      if (nameKey && !byLowerName.has(nameKey)) byLowerName.set(nameKey, c);
+    });
+    return { byId, byLowerName };
+  }, [externalClients]);
+
+  const pricingRulesByTierScope = useMemo(() => {
+    const map = new Map<string, any>();
+    externalPricingRules.forEach((r) => {
+      if (!r) return;
+      const ruleCat = String(r.category || r.tier || 'T1').toUpperCase().trim();
+      const ruleScope = normalizeScopeKey(r.scope || r.scopeOfWork || '');
+      const key = `${ruleCat}::${ruleScope}`;
+      if (!map.has(key)) {
+        map.set(key, r);
+      }
+    });
+    return map;
+  }, [externalPricingRules]);
+
+  const invoiceIndex = useMemo(() => createInvoiceProjectIndex(invoices), [invoices]);
+
   // Helper to extract raw sales person string from invoice or associated client
   const getInvoiceRawSalesPerson = useCallback((inv: InvoiceData): string => {
     if (inv.salesPersonEmail && inv.salesPersonEmail.trim()) return inv.salesPersonEmail.trim();
@@ -302,12 +331,12 @@ export default function BillingModule({
     if (inv.client?.salesPersonEmail && inv.client.salesPersonEmail.trim()) return inv.client.salesPersonEmail.trim();
     if ((inv.client as any)?.salesPersonName && (inv.client as any).salesPersonName.trim()) return (inv.client as any).salesPersonName.trim();
     if (inv.clientId) {
-      const matched = externalClients.find((c) => c.id === inv.clientId || c.clientId === inv.clientId);
+      const matched = clientLookupMaps.byId.get(String(inv.clientId));
       const sp = matched?.salesPersonEmail || matched?.salesEmail || matched?.assignedSales || matched?.salesPersonName;
       if (sp && String(sp).trim()) return String(sp).trim();
     }
     return '';
-  }, [externalClients]);
+  }, [clientLookupMaps]);
 
   // Helper to resolve sales person representation to clean, deduplicated 2-part name for any invoice
   const getInvoiceSalesPerson = useCallback((inv: InvoiceData): string => {
@@ -392,6 +421,29 @@ export default function BillingModule({
     return [...invoices].sort(compareInvoicesDateDesc).slice(0, 8);
   }, [invoices]);
 
+  // Precomputed emails associated with the active salesPersonFilter
+  const selectedSalesRepEmails = useMemo(() => {
+    const repEmails = new Set<string>();
+    if (salesPersonFilter === 'all') return repEmails;
+    activeUsers.forEach((u) => {
+      const uName = formatTwoPartName(u.name || u.displayName || u.employeeName || u.fullName);
+      if (uName.toLowerCase() === salesPersonFilter.toLowerCase() || areIndianNamesMatching(uName, salesPersonFilter)) {
+        [
+          u.email,
+          u.officialWorkEmail,
+          u.workEmail,
+          u.officialEmail,
+          u.personalEmail,
+          u.personalEmailAddress,
+          u.authEmail
+        ].filter(Boolean).forEach((e) => {
+          repEmails.add(String(e).toLowerCase().trim());
+        });
+      }
+    });
+    return repEmails;
+  }, [salesPersonFilter, activeUsers]);
+
   // Chronologically sorted & filtered history invoices with dual-stream partitioning & sales rep filtering
   const filteredHistoryInvoices = useMemo(() => {
     const q = effectiveHistorySearch.toLowerCase().trim();
@@ -416,29 +468,11 @@ export default function BillingModule({
           ) {
             matchSales = true;
           } else {
-            // Check raw sales email dynamically against all associated emails for this sales rep
+            // Check raw sales email dynamically against precomputed emails for this sales rep
             const rawSp = getInvoiceRawSalesPerson(inv).toLowerCase().trim();
-            const repEmails = new Set<string>();
-            activeUsers.forEach((u) => {
-              const uName = formatTwoPartName(u.name || u.displayName || u.employeeName || u.fullName);
-              if (uName.toLowerCase() === salesPersonFilter.toLowerCase() || areIndianNamesMatching(uName, salesPersonFilter)) {
-                [
-                  u.email,
-                  u.officialWorkEmail,
-                  u.workEmail,
-                  u.officialEmail,
-                  u.personalEmail,
-                  u.personalEmailAddress,
-                  u.authEmail
-                ].filter(Boolean).forEach((e) => {
-                  repEmails.add(String(e).toLowerCase().trim());
-                });
-              }
-            });
-
-            if (rawSp.includes('@') && repEmails.has(rawSp)) {
+            if (rawSp.includes('@') && selectedSalesRepEmails.has(rawSp)) {
               matchSales = true;
-            } else if (inv.client && doesClientMatchSalesRep(inv.client, salesPersonFilter, repEmails, activeUsers)) {
+            } else if (inv.client && doesClientMatchSalesRep(inv.client, salesPersonFilter, selectedSalesRepEmails, activeUsers)) {
               matchSales = true;
             }
           }
@@ -447,7 +481,7 @@ export default function BillingModule({
         return matchSearch && matchStatus && matchType && matchSales;
       })
       .sort(compareInvoicesDateDesc);
-  }, [invoices, effectiveHistorySearch, statusFilter, invoiceTypeFilter, salesPersonFilter, getInvoiceSalesPerson, getInvoiceRawSalesPerson, activeUsers]);
+  }, [invoices, effectiveHistorySearch, statusFilter, invoiceTypeFilter, salesPersonFilter, selectedSalesRepEmails, getInvoiceSalesPerson, getInvoiceRawSalesPerson, activeUsers]);
 
   // Format helper for YYYY-MM -> Human Readable (e.g. '2026-09' -> 'September 2026')
   const formatMonthDisplay = (ym: string): string => {
@@ -471,21 +505,46 @@ export default function BillingModule({
   };
 
   // Directive 1: Billing Month State (Defaults to latest project month or current month)
+  const hasUserSelectedMonthRef = useRef(false);
+  const hasAppliedInitialProjectMonthRef = useRef(externalProjects.length > 0);
   const [billingMonth, setBillingMonth] = useState<string>(() => {
     if (externalProjects.length > 0) {
-      const sorted = [...externalProjects].sort((a, b) => {
-        const dA = getProjectDate(a)?.getTime() || 0;
-        const dB = getProjectDate(b)?.getTime() || 0;
-        return dB - dA;
+      let latestTs = 0;
+      externalProjects.forEach((p) => {
+        const ts = getProjectDate(p)?.getTime() || 0;
+        if (ts > latestTs) latestTs = ts;
       });
-      const latestDate = getProjectDate(sorted[0]);
-      if (latestDate) {
+      if (latestTs > 0) {
+        const latestDate = new Date(latestTs);
         return `${latestDate.getFullYear()}-${String(latestDate.getMonth() + 1).padStart(2, '0')}`;
       }
     }
     const now = new Date();
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   });
+
+  useEffect(() => {
+    if (
+      hasAppliedInitialProjectMonthRef.current ||
+      hasUserSelectedMonthRef.current ||
+      externalProjects.length === 0 ||
+      !currentInvoice._isNew ||
+      isDirty ||
+      Boolean(currentInvoice.clientId)
+    ) {
+      return;
+    }
+    let latestTs = 0;
+    externalProjects.forEach((p) => {
+      const ts = getProjectDate(p)?.getTime() || 0;
+      if (ts > latestTs) latestTs = ts;
+    });
+    hasAppliedInitialProjectMonthRef.current = true;
+    if (latestTs > 0) {
+      const latestDate = new Date(latestTs);
+      setBillingMonth(`${latestDate.getFullYear()}-${String(latestDate.getMonth() + 1).padStart(2, '0')}`);
+    }
+  }, [externalProjects, currentInvoice._isNew, isDirty, currentInvoice.clientId]);
 
   // Settings local form state
   const [settingsForm, setSettingsForm] = useState<InvoiceSettings>(settings);
@@ -598,12 +657,10 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
       const pClientId = proj.clientId || proj.matchedClient?.id;
       const pClientName = String(proj.clientName || proj.matchedClient?.companyName || proj.matchedClient?.name || '').trim();
 
-      // Find in externalClients by ID or normalized name
-      const matched = externalClients.find((c) => {
-        if (pClientId && c.id === pClientId) return true;
-        const cName = String(c.companyName || c.name || '').trim().toLowerCase();
-        return pClientName && cName && pClientName.toLowerCase() === cName;
-      });
+      // Find in indexed client maps by ID or normalized name
+      const matched =
+        (pClientId ? clientLookupMaps.byId.get(String(pClientId)) : undefined) ||
+        (pClientName ? clientLookupMaps.byLowerName.get(pClientName.toLowerCase()) : undefined);
 
       const clientKey = matched?.id || pClientId || (pClientName ? `name_${pClientName.toLowerCase()}` : null);
       if (!clientKey) return;
@@ -633,7 +690,7 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
     return Array.from(clientMap.values())
       .filter((c) => c.projectCountInMonth > 0)
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [externalClients, projectsInSelectedMonth, billingMonth]);
+  }, [clientLookupMaps, projectsInSelectedMonth, billingMonth]);
 
   // Trailing 10-Month Composed Billing & Cleared Revenue Activity (Recharts)
   const billingChartData = useMemo(() => {
@@ -692,8 +749,8 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
     if (!currentInvoice.clientId) return null;
     const fromMonth = filteredClientsForMonth.find((c) => c.id === currentInvoice.clientId)?.rawClient;
     if (fromMonth) return fromMonth;
-    return externalClients.find((c) => c.id === currentInvoice.clientId) || null;
-  }, [currentInvoice.clientId, filteredClientsForMonth, externalClients]);
+    return clientLookupMaps.byId.get(String(currentInvoice.clientId)) || null;
+  }, [currentInvoice.clientId, filteredClientsForMonth, clientLookupMaps]);
 
   // Directive 4: Location-Based GST Rule determined dynamically from client location
   const activeGSTRule = useMemo(() => {
@@ -1170,9 +1227,9 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
 
     const activeInv = baseInvState || currentInvoice;
 
-    // Retrieve full client object
+    // Retrieve full client object in O(1) via pre-indexed Map
     const matchedEntry = filteredClientsForMonth.find((c) => c.id === targetClientId);
-    const activeClient = matchedEntry?.rawClient || externalClients.find((c) => c.id === targetClientId);
+    const activeClient = matchedEntry?.rawClient || clientLookupMaps.byId.get(String(targetClientId));
 
     const matchingProjects = externalProjects.filter((proj) => {
       const pClientId = proj.clientId || proj.matchedClient?.id;
@@ -1235,13 +1292,9 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
           } else if (isZeroOrPositive(p.amount)) {
             evaluatedFullCost = Number(p.amount);
           } else {
-            // Dynamic evaluation via pricing slab and effective tier
+            // Dynamic evaluation via pre-indexed pricing slab Map and effective tier
             const normProjectScope = normalizeScopeKey(scope);
-            const matchedRule = externalPricingRules.find((r) => {
-              const ruleCat = String(r.category || r.tier || 'T1').toUpperCase().trim();
-              const ruleScope = normalizeScopeKey(r.scope || r.scopeOfWork || '');
-              return ruleCat === effectiveTier && ruleScope === normProjectScope;
-            });
+            const matchedRule = pricingRulesByTierScope.get(`${effectiveTier}::${normProjectScope}`);
             if (matchedRule && Array.isArray(matchedRule.capacityRows) && matchedRule.capacityRows.length > 0) {
               const matchedRow = findMatchingCapacityRow(matchedRule.capacityRows, kw);
               if (matchedRow) {
@@ -1302,7 +1355,7 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
 
           // Standard / Upgraded Project Billing Engine:
           // Scan only invoices belonging strictly to this specific client that contain this specific project
-          const matchingInvoices = findMatchingInvoicesForProject(p, invoices).filter((inv) => {
+          const matchingInvoices = findMatchingInvoicesIndexed(p, invoiceIndex).filter((inv) => {
             if (inv.id === activeInv.id) return false;
             // Strict client scoping to avoid any invoice cross-contamination
             const invClientId = String(inv.clientId || '').trim().toLowerCase();
@@ -1485,7 +1538,7 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
     }
 
     const matchedEntry = filteredClientsForMonth.find((c) => c.id === clientId);
-    const found = matchedEntry?.rawClient || externalClients.find((c) => c.id === clientId);
+    const found = matchedEntry?.rawClient || clientLookupMaps.byId.get(String(clientId));
     if (!found) return;
 
     const companyName = safeStringIdentifier(found.companyName || found.name);
@@ -1550,6 +1603,7 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
 
   // Step 1: Billing Month Handler (Resets selected client and clears project line items)
   const handleBillingMonthChange = (newMonth: string) => {
+    hasUserSelectedMonthRef.current = true;
     setBillingMonth(newMonth);
     const emptyRows: InvoiceRow[] = [];
     const nextTotals = calculateInvoiceTotals(
@@ -2736,12 +2790,9 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                       const canonical = canonicalInvoiceStatus(inv.status);
                       const isGst = isInvoiceGST(inv);
                       const salesRep = getInvoiceSalesPerson(inv);
-                      const matchedClient = externalClients.find(
-                        (c) =>
-                          (c.id && inv.clientId && c.id === inv.clientId) ||
-                          (c.companyName && inv.client?.name && c.companyName.trim().toLowerCase() === inv.client.name.trim().toLowerCase()) ||
-                          (c.name && inv.client?.name && c.name.trim().toLowerCase() === inv.client.name.trim().toLowerCase())
-                      );
+                      const matchedClient =
+                        (inv.clientId ? clientLookupMaps.byId.get(String(inv.clientId)) : undefined) ||
+                        (inv.client?.name ? clientLookupMaps.byLowerName.get(inv.client.name.trim().toLowerCase()) : undefined);
                       const resolvedClient = {
                         ...matchedClient,
                         ...inv.client,

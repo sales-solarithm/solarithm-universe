@@ -1,5 +1,11 @@
 import { initializeApp, getApps, getApp, FirebaseApp } from "firebase/app";
-import { initializeFirestore, getFirestore, Firestore } from "firebase/firestore";
+import {
+  initializeFirestore,
+  getFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  Firestore
+} from "firebase/firestore";
 import { initializeAuth, browserSessionPersistence, getAuth, Auth } from "firebase/auth";
 import { getFunctions, Functions } from "firebase/functions";
 
@@ -19,17 +25,26 @@ let functions: Functions;
 
 const functionsRegion = process.env.NEXT_PUBLIC_FIREBASE_FUNCTIONS_REGION;
 
+const firestoreSettings =
+  typeof window !== "undefined"
+    ? {
+        experimentalAutoDetectLongPolling: true,
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      }
+    : {
+        experimentalAutoDetectLongPolling: true,
+      };
+
 try {
   app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
-  // Force long polling to prevent WebChannel stream timeouts (10-second hang)
-  db = initializeFirestore(app, {
-    experimentalForceLongPolling: true,
-  });
+  db = initializeFirestore(app, firestoreSettings);
 } catch {
   app = getApp();
   try {
     db = initializeFirestore(app, {
-      experimentalForceLongPolling: true,
+      experimentalAutoDetectLongPolling: true,
     });
   } catch {
     db = getFirestore(app);

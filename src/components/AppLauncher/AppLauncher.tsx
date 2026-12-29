@@ -29,6 +29,7 @@ import { auth, functions } from '@/src/lib/firebase';
 import { useTheme } from '@/src/context/ThemeContext';
 import { recordActivity } from '@/src/lib/inactivity';
 import { IFRAME_ACTIVITY_EVENT } from '@/src/hooks/useInactivityLogout';
+import { useDebounce } from '@/src/hooks/useDebounce';
 
 export interface BrowserTab {
   id: string;
@@ -39,6 +40,45 @@ export interface BrowserTab {
   icon?: string;
   iframeKey: number;
 }
+
+interface LauncherTabButtonProps {
+  tab: BrowserTab;
+  isActive: boolean;
+  onSelect: (tabId: string) => void;
+  onClose: (e: React.MouseEvent, tabId: string) => void;
+}
+
+const LauncherTabButton = React.memo(function LauncherTabButton({
+  tab,
+  isActive,
+  onSelect,
+  onClose
+}: LauncherTabButtonProps) {
+  return (
+    <div
+      onClick={() => onSelect(tab.id)}
+      className={`group flex items-center space-x-2 px-3.5 py-1.5 rounded-t-xl text-xs font-medium transition-all shrink-0 cursor-pointer max-w-[200px] sm:max-w-[240px] border-t-2 ${
+        isActive
+          ? 'bg-white dark:bg-[#1E232A] text-gray-900 dark:text-white shadow-sm border-[#D4AF37]'
+          : 'bg-gray-200/40 dark:bg-[#181B22] text-gray-600 dark:text-gray-400 hover:bg-gray-200/80 dark:hover:bg-[#20252E] border-transparent'
+      }`}
+      title={tab.title}
+    >
+      <div className="w-3.5 h-3.5 rounded flex items-center justify-center shrink-0 text-[#D4AF37]">
+        <Zap className="w-3.5 h-3.5" />
+      </div>
+      <span className="truncate flex-1 font-semibold">{tab.title}</span>
+      <button
+        type="button"
+        onClick={(e) => onClose(e, tab.id)}
+        className="p-0.5 rounded-md text-gray-400 hover:text-rose-500 hover:bg-rose-500/10 transition-colors shrink-0"
+        title="Close Tab"
+      >
+        <X className="w-3 h-3" />
+      </button>
+    </div>
+  );
+});
 
 interface AppLauncherProps {
   currentEmail?: string | null;
@@ -121,6 +161,8 @@ export default function AppLauncher({
   const { apps: cachedApps } = useDataCache();
   const { theme } = useTheme();
   const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearchQuery = useDebounce(searchQuery, 150);
+  const effectiveSearchQuery = searchQuery === '' ? '' : debouncedSearchQuery;
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [openTabs, setOpenTabs] = useState<BrowserTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
@@ -267,7 +309,7 @@ export default function AppLauncher({
         return false;
       }
 
-      const q = searchQuery.toLowerCase().trim();
+      const q = effectiveSearchQuery.toLowerCase().trim();
       const matchesSearch =
         !q ||
         app.appName.toLowerCase().includes(q) ||
@@ -280,7 +322,7 @@ export default function AppLauncher({
 
       return matchesSearch && matchesCat;
     });
-  }, [allApps, isOwner, isAppPermitted, searchQuery, selectedCategory]);
+  }, [allApps, isOwner, isAppPermitted, effectiveSearchQuery, selectedCategory]);
 
   const categories = useMemo(() => {
     const set = new Set<string>();
@@ -487,14 +529,18 @@ export default function AppLauncher({
     };
   }, []);
 
+  const handleSelectTab = useCallback((tabId: string) => {
+    setActiveTabId(tabId);
+  }, []);
+
   // Open an application in a Chrome-style tab
-  const handleOpenInTab = (app: AppDocument) => {
+  const handleOpenInTab = useCallback((app: AppDocument) => {
     if (!app.url || app.url === '#') return;
 
     // If tab is already open, simply switch to it
-    const existingIndex = openTabs.findIndex((t) => t.appId === app.appId);
+    const existingIndex = openTabsRef.current.findIndex((t) => t.appId === app.appId);
     if (existingIndex >= 0) {
-      setActiveTabId(openTabs[existingIndex].id);
+      setActiveTabId(openTabsRef.current[existingIndex].id);
       return;
     }
 
@@ -511,13 +557,13 @@ export default function AppLauncher({
     setOpenTabs((prev) => [...prev, newTab]);
     setActiveTabId(newTab.id);
     setIframeLoading((prev) => ({ ...prev, [newTab.id]: true }));
-  };
+  }, []);
 
   // Close an active or background tab
-  const handleCloseTab = (e: React.MouseEvent, tabId: string) => {
+  const handleCloseTab = useCallback((e: React.MouseEvent, tabId: string) => {
     e.stopPropagation();
     delete iframeRefs.current[tabId];
-    const remaining = openTabs.filter((t) => t.id !== tabId);
+    const remaining = openTabsRef.current.filter((t) => t.id !== tabId);
     setOpenTabs(remaining);
     setIframeLoading((prev) => {
       const next = { ...prev };
@@ -525,14 +571,11 @@ export default function AppLauncher({
       return next;
     });
 
-    if (activeTabId === tabId) {
-      if (remaining.length > 0) {
-        setActiveTabId(remaining[remaining.length - 1].id);
-      } else {
-        setActiveTabId(null); // Return to Catalog Grid
-      }
-    }
-  };
+    setActiveTabId((prevActive) => {
+      if (prevActive !== tabId) return prevActive;
+      return remaining.length > 0 ? remaining[remaining.length - 1].id : null;
+    });
+  }, []);
 
   // Reload current iframe
   const handleReloadCurrentTab = () => {
@@ -578,34 +621,15 @@ export default function AppLauncher({
           </button>
 
           {/* Open App Tabs */}
-          {openTabs.map((tab) => {
-            const isActive = tab.id === activeTabId;
-            return (
-              <div
-                key={tab.id}
-                onClick={() => setActiveTabId(tab.id)}
-                className={`group flex items-center space-x-2 px-3.5 py-1.5 rounded-t-xl text-xs font-medium transition-all shrink-0 cursor-pointer max-w-[200px] sm:max-w-[240px] border-t-2 ${
-                  isActive
-                    ? 'bg-white dark:bg-[#1E232A] text-gray-900 dark:text-white shadow-sm border-[#D4AF37]'
-                    : 'bg-gray-200/40 dark:bg-[#181B22] text-gray-600 dark:text-gray-400 hover:bg-gray-200/80 dark:hover:bg-[#20252E] border-transparent'
-                }`}
-                title={tab.title}
-              >
-                <div className="w-3.5 h-3.5 rounded flex items-center justify-center shrink-0 text-[#D4AF37]">
-                  <Zap className="w-3.5 h-3.5" />
-                </div>
-                <span className="truncate flex-1 font-semibold">{tab.title}</span>
-                <button
-                  type="button"
-                  onClick={(e) => handleCloseTab(e, tab.id)}
-                  className="p-0.5 rounded-md text-gray-400 hover:text-rose-500 hover:bg-rose-500/10 transition-colors shrink-0"
-                  title="Close Tab"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </div>
-            );
-          })}
+          {openTabs.map((tab) => (
+            <LauncherTabButton
+              key={tab.id}
+              tab={tab}
+              isActive={tab.id === activeTabId}
+              onSelect={handleSelectTab}
+              onClose={handleCloseTab}
+            />
+          ))}
 
           {/* New Tab Button (+) */}
           <button

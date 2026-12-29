@@ -42,6 +42,7 @@ import {
   normalizeCategoryKey,
   resolveCanonicalCategory
 } from '@/src/lib/taxonomyService';
+import { useDataCache } from '@/src/components/DataCacheContext';
 
 export interface EditProjectModalProps {
   isOpen: boolean;
@@ -49,6 +50,8 @@ export interface EditProjectModalProps {
   clients?: any[];
   users?: any[];
   scopes?: any[];
+  pricingRules?: any[];
+  commissionRules?: any[];
   onClose: () => void;
   onSave: (updatedData: any) => Promise<void> | void;
   isSaving?: boolean;
@@ -141,10 +144,18 @@ export default function EditProjectModal({
   clients = [],
   users = [],
   scopes = [],
+  pricingRules: externalPricingRules = [],
+  commissionRules: externalCommissionRules = [],
   onClose,
   onSave,
   isSaving = false
 }: EditProjectModalProps) {
+  const {
+    scopes: cachedScopes,
+    pricingRules: cachedPricingRules,
+    commissionRules: cachedCommissionRules
+  } = useDataCache();
+
   const [formData, setFormData] = useState<any>(() => getInitialProjectFormData(project));
   const [validationError, setValidationError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -168,9 +179,32 @@ export default function EditProjectModal({
     }
   }, [isOpen, project?.id]);
 
-  const [adminConsoleScopes, setAdminConsoleScopes] = useState<string[]>([]);
-  const [rawPricingRules, setRawPricingRules] = useState<any[]>([]);
-  const [rawCommissionRules, setRawCommissionRules] = useState<any[]>([]);
+  const [fallbackScopes, setFallbackScopes] = useState<string[]>([]);
+  const [fallbackPricingRules, setFallbackPricingRules] = useState<any[]>([]);
+  const [fallbackCommissionRules, setFallbackCommissionRules] = useState<any[]>([]);
+
+  const rawPricingRules = useMemo(() => {
+    if (externalPricingRules && externalPricingRules.length > 0) return externalPricingRules;
+    if (cachedPricingRules && cachedPricingRules.length > 0) return cachedPricingRules;
+    return fallbackPricingRules;
+  }, [externalPricingRules, cachedPricingRules, fallbackPricingRules]);
+
+  const rawCommissionRules = useMemo(() => {
+    if (externalCommissionRules && externalCommissionRules.length > 0) return externalCommissionRules;
+    if (cachedCommissionRules && cachedCommissionRules.length > 0) return cachedCommissionRules;
+    return fallbackCommissionRules;
+  }, [externalCommissionRules, cachedCommissionRules, fallbackCommissionRules]);
+
+  const adminConsoleScopes = useMemo(() => {
+    const scopeSource = cachedScopes && cachedScopes.length > 0 ? cachedScopes : [];
+    const fromScopes = scopeSource
+      .map((d: any) => String(d?.name || d?.scopeOfWork || d?.scope || d?.title || d?.id || '').trim())
+      .filter(Boolean);
+    const fromRules = rawPricingRules
+      .map((r: any) => String(r?.scopeOfWork || r?.scope || r?.scopeName || r?.name || '').trim())
+      .filter(Boolean);
+    return Array.from(new Set([...fallbackScopes, ...fromScopes, ...fromRules]));
+  }, [cachedScopes, rawPricingRules, fallbackScopes]);
 
   const { canonicalCategories, canonicalSubServices } = useDynamicTaxonomy(rawPricingRules);
 
@@ -203,63 +237,69 @@ export default function EditProjectModal({
     return Array.from(set);
   }, [canonicalSubServices, formData.subService]);
 
+  // Attach fallback Firestore listeners ONLY when DataCacheContext and props lack data
   useEffect(() => {
-    if (!db) return;
-    let scopesList: string[] = [];
-    let pricingRulesScopesList: string[] = [];
+    if (!isOpen || !db) return;
+    const unsubs: (() => void)[] = [];
 
-    const updateCombinedScopes = () => {
-      const combined = [...scopesList, ...pricingRulesScopesList].filter(Boolean);
-      if (combined.length > 0) {
-        setAdminConsoleScopes(Array.from(new Set(combined)));
-      }
-    };
+    const hasCachedScopes = Boolean(cachedScopes && cachedScopes.length > 0) || Boolean(scopes && scopes.length > 0);
+    const hasPricing = Boolean(externalPricingRules?.length) || cachedPricingRules !== null;
+    const hasCommissions = Boolean(externalCommissionRules?.length) || cachedCommissionRules !== null;
 
-    // 1. Listen to the Admin Console's scopes collection
-    const unsubScopes = onSnapshot(
-      collection(db, COLLECTIONS.SCOPES),
-      (snap) => {
-        scopesList = snap.docs
-          .map((d) => {
-            const data = d.data();
-            return (data.name || data.scopeOfWork || data.scope || data.title || d.id || '').trim();
-          })
-          .filter(Boolean);
-        updateCombinedScopes();
-      },
-      (err) => console.warn('[EditProjectModal] Scopes listener warning:', err)
-    );
+    if (!hasCachedScopes) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, COLLECTIONS.SCOPES),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => {
+                const data = d.data();
+                return String(data.name || data.scopeOfWork || data.scope || data.title || d.id || '').trim();
+              })
+              .filter(Boolean);
+            setFallbackScopes(list);
+          },
+          (err) => console.warn('[EditProjectModal] Scopes listener warning:', err)
+        )
+      );
+    }
 
-    // 2. Listen to the Admin Console's pricingRules collection
-    const unsubRules = onSnapshot(
-      collection(db, COLLECTIONS.PRICING_RULES),
-      (snap) => {
-        const rules = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-        setRawPricingRules(rules);
-        pricingRulesScopesList = rules
-          .map((r: any) => (r.scopeOfWork || r.scope || r.scopeName || r.name || '').trim())
-          .filter(Boolean);
-        updateCombinedScopes();
-      },
-      (err) => console.warn('[EditProjectModal] Pricing rules listener warning:', err)
-    );
+    if (!hasPricing) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, COLLECTIONS.PRICING_RULES),
+          (snap) => {
+            setFallbackPricingRules(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+          },
+          (err) => console.warn('[EditProjectModal] Pricing rules listener warning:', err)
+        )
+      );
+    }
 
-    // 3. Listen to commissionRules collection
-    const unsubCommissions = onSnapshot(
-      collection(db, 'commissionRules'),
-      (snap) => {
-        const rules = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-        setRawCommissionRules(rules);
-      },
-      (err) => console.warn('[EditProjectModal] Commission rules listener warning:', err)
-    );
+    if (!hasCommissions) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'commissionRules'),
+          (snap) => {
+            setFallbackCommissionRules(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+          },
+          (err) => console.warn('[EditProjectModal] Commission rules listener warning:', err)
+        )
+      );
+    }
 
     return () => {
-      unsubScopes();
-      unsubRules();
-      unsubCommissions();
+      unsubs.forEach((u) => u());
     };
-  }, []);
+  }, [
+    isOpen,
+    cachedScopes,
+    scopes,
+    externalPricingRules?.length,
+    cachedPricingRules,
+    externalCommissionRules?.length,
+    cachedCommissionRules
+  ]);
 
   // Deduplicated & Canonical Scope Options (Case-insensitive & punctuation-insensitive)
   const dynamicScopeOptions = useMemo(() => {

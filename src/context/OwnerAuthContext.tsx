@@ -2,7 +2,7 @@
 
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 import { User, signOut as fbSignOut, onAuthStateChanged } from 'firebase/auth';
-import { doc, getDoc, setDoc, collection, query, where, getDocs, limit } from 'firebase/firestore';
+import { doc, getDoc, setDoc, collection, query, where, or, getDocs, limit } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
 import { COLLECTIONS } from '../config/schema';
 import { INACTIVITY_LOGOUT_MESSAGE, isSessionStale, clearStoredActivity } from '../lib/inactivity';
@@ -238,30 +238,44 @@ export async function findOwnerRecordAcrossCollections(
     );
   };
 
-  const queryFieldExact = async (
+  const pickBestMatch = (
     collName: 'users' | 'employees',
-    fieldName: string,
+    snap: any
+  ): { source: 'users' | 'employees'; docId: string; docData: any } | null => {
+    if (!snap || snap.empty) return null;
+    for (const docSnap of snap.docs) {
+      const d = docSnap.data();
+      if (!isRecordDeactivated(d)) {
+        return { source: collName, docId: docSnap.id, docData: d };
+      }
+    }
+    const firstDoc = snap.docs[0];
+    return { source: collName, docId: firstDoc.id, docData: firstDoc.data() };
+  };
+
+  const queryEmailOr = async (
+    collName: 'users' | 'employees',
     targetValue: string = cleanEmail
   ): Promise<{ source: 'users' | 'employees'; docId: string; docData: any } | null> => {
+    if (!targetValue) return null;
     try {
-      const q = query(collection(dbInstance, collName), where(fieldName, '==', targetValue), limit(5));
+      const q = query(
+        collection(dbInstance, collName),
+        or(
+          where('email', '==', targetValue),
+          where('officialWorkEmail', '==', targetValue),
+          where('personalEmail', '==', targetValue),
+          where('personalEmailAddress', '==', targetValue)
+        ),
+        limit(5)
+      );
       const snap = await getDocs(q);
-      if (!snap.empty) {
-        // Prefer an active owner/record if multiple exist
-        for (const docSnap of snap.docs) {
-          const d = docSnap.data();
-          if (!isRecordDeactivated(d)) {
-            return { source: collName, docId: docSnap.id, docData: d };
-          }
-        }
-        const firstDoc = snap.docs[0];
-        return { source: collName, docId: firstDoc.id, docData: firstDoc.data() };
-      }
+      return pickBestMatch(collName, snap);
     } catch (e: any) {
       if (isPermissionErr(e)) {
         hadPermissionDenied = true;
       } else {
-        console.warn(`[OwnerAuth] Query ${collName}.${fieldName} notice:`, e);
+        console.warn(`[OwnerAuth] Query ${collName} or() notice:`, e);
       }
       if (isNetworkErr(e)) {
         throw e;
@@ -270,52 +284,14 @@ export async function findOwnerRecordAcrossCollections(
     return null;
   };
 
-  const emailFields = [
-    'email',
-    'officialEmail',
-    'officialWorkEmail',
-    'workEmail',
-    'personalEmail',
-    'personalEmailAddress',
-    'authEmail'
-  ];
-
-  const [empResults, userResults] = await Promise.all([
-    Promise.all(emailFields.map((field) => queryFieldExact('employees', field, cleanEmail))),
-    Promise.all(emailFields.map((field) => queryFieldExact('users', field, cleanEmail)))
+  let [empMatch, userMatch] = await Promise.all([
+    queryEmailOr('employees', cleanEmail),
+    queryEmailOr('users', cleanEmail)
   ]);
 
-  let empMatch = empResults.find((res) => res && res.docData) || null;
-  let userMatch = userResults.find((res) => res && res.docData) || null;
-
-  // Case-insensitive fallback scan in /employees if exact queries found nothing and reads are permitted
-  if (!empMatch && !hadPermissionDenied) {
-    try {
-      const allEmpsSnap = await getDocs(collection(dbInstance, COLLECTIONS.EMPLOYEES));
-      const fallbackFields = [...emailFields, 'Email', 'Official Work Email', 'Personal Email'];
-      for (const docSnap of allEmpsSnap.docs) {
-        const d = docSnap.data();
-        const matchesAny = fallbackFields.some(
-          (f) => String(d?.[f] || '').trim().toLowerCase() === cleanEmail
-        );
-        if (matchesAny) {
-          empMatch = { source: 'employees', docId: docSnap.id, docData: d };
-          if (!isRecordDeactivated(d)) break;
-        }
-      }
-    } catch (scanErr: any) {
-      if (isPermissionErr(scanErr)) {
-        hadPermissionDenied = true;
-      } else if (isNetworkErr(scanErr)) {
-        throw scanErr;
-      }
-    }
-  }
-
   // Fail-safe owner anchor resolution for the 6 verified owner emails:
-  // If searched by personal email (e.g. jayjalpa2002@gmail.com) and Firestore hasn't indexed
-  // personalEmail yet on /employees/{empId}, locate their real /employees doc by anchor empId or paired email
-  // WITHOUT overwriting any HR/bank/KYC fields.
+  // If searched by personal email and Firestore hasn't indexed personalEmail yet on /employees/{empId},
+  // locate their real /employees doc by anchor empId or paired email WITHOUT overwriting any HR/bank/KYC fields.
   const matchedAnchor = KNOWN_OWNER_ANCHORS.find(
     (a) => cleanEmail === a.email || cleanEmail === a.personalEmail
   );
@@ -328,14 +304,12 @@ export async function findOwnerRecordAcrossCollections(
       } else {
         const pairedEmail = cleanEmail === matchedAnchor.email ? matchedAnchor.personalEmail : matchedAnchor.email;
         const [pairedEmpRes, pairedUserRes] = await Promise.all([
-          Promise.all(emailFields.map((field) => queryFieldExact('employees', field, pairedEmail))),
-          !userMatch
-            ? Promise.all(emailFields.map((field) => queryFieldExact('users', field, pairedEmail)))
-            : Promise.resolve([])
+          queryEmailOr('employees', pairedEmail),
+          !userMatch ? queryEmailOr('users', pairedEmail) : Promise.resolve(null)
         ]);
-        empMatch = pairedEmpRes.find((res) => res && res.docData) || empMatch;
+        empMatch = pairedEmpRes || empMatch;
         if (!userMatch) {
-          userMatch = (pairedUserRes as any[]).find((res) => res && res.docData) || null;
+          userMatch = pairedUserRes || null;
         }
       }
     } catch (anchorErr: any) {

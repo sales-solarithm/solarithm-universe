@@ -659,7 +659,7 @@ export default function ApprovalsTab({
                 Review submitted client KYC, select Per kW slab or Fixed Package retainer, and stamp commercial terms.
               </p>
             </div>
-            <span className="text-xs font-mono text-[#D4AF37]">
+            <span className="text-xs tabular-nums text-[#D4AF37]">
               {filteredClients.length} of {pendingClients.length} Pending Registration
             </span>
           </div>
@@ -694,7 +694,7 @@ export default function ApprovalsTab({
                           <div className="font-bold text-gray-900 dark:text-white">
                             {client.companyName || client.name || 'Unnamed Client'}
                           </div>
-                          <span className="text-[10px] text-gray-400 font-mono">
+                          <span className="text-[10px] text-gray-400 tabular-nums">
                             Ref: {client.proposalNumber || client.proposalRef || 'None'}
                           </span>
                         </td>
@@ -704,7 +704,7 @@ export default function ApprovalsTab({
                         <td className="py-3.5 px-3 text-gray-600 dark:text-gray-400">
                           {client.city || 'N/A'}
                         </td>
-                        <td className="py-3.5 px-3 font-mono text-[11px] text-gray-700 dark:text-gray-300">
+                        <td className="py-3.5 px-3 tabular-nums text-[11px] text-gray-700 dark:text-gray-300">
                           {client.gstin || 'Unregistered'}
                         </td>
                         <td className="py-3.5 px-3 text-gray-700 dark:text-gray-300">
@@ -799,7 +799,7 @@ export default function ApprovalsTab({
                     {filteredDesigns.map((project) => (
                       <tr key={project.id} className="hover:bg-gray-50 dark:hover:bg-[#202020] transition-colors">
                         <td className="py-3.5 px-3">
-                          <span className="font-mono font-bold text-[#D4AF37] text-xs block">
+                          <span className="tabular-nums font-bold text-[#D4AF37] text-xs block">
                             {project.projectNumber || 'PROJ-???'}
                           </span>
                           <span className="text-gray-900 dark:text-white font-medium">
@@ -809,7 +809,7 @@ export default function ApprovalsTab({
                         <td className="py-3.5 px-3 text-gray-700 dark:text-gray-300">
                           {project.clientName || 'N/A'}
                         </td>
-                        <td className="py-3.5 px-3 font-mono font-bold text-gray-900 dark:text-white">
+                        <td className="py-3.5 px-3 tabular-nums font-bold text-gray-900 dark:text-white">
                           {project.plantCapacity ?? 0} {project.capacityUnit || 'KW'}
                         </td>
                         <td className="py-3.5 px-3">
@@ -903,18 +903,18 @@ export default function ApprovalsTab({
                       const requesterName = getEmployeeNameEnhanced(request.requestedBy, allStaff);
                       return (
                         <tr key={request.id} className="hover:bg-gray-50 dark:hover:bg-[#202020] transition-colors">
-                          <td className="py-3.5 px-3 font-mono font-bold text-[#D4AF37]">
+                          <td className="py-3.5 px-3 tabular-nums font-bold text-[#D4AF37]">
                             {request.projectNumber || 'PROJ-???'}
                           </td>
                           <td className="py-3.5 px-3 text-gray-700 dark:text-gray-300">
                             <span className="font-semibold block">{requesterName ? formatTwoPartName(requesterName) : request.requestedBy}</span>
-                            <span className="text-[10px] text-gray-400 font-mono">{request.requestedBy}</span>
+                            <span className="text-[10px] text-gray-400 tabular-nums">{request.requestedBy}</span>
                           </td>
                           <td className="py-3.5 px-3 font-semibold text-gray-900 dark:text-white">
                             {request.fieldToChange}
                           </td>
                           <td className="py-3.5 px-3">
-                            <div className="flex items-center space-x-1.5 font-mono text-[11px]">
+                            <div className="flex items-center space-x-1.5 tabular-nums text-[11px]">
                               <span className="line-through text-red-400">
                                 {String(request.currentValue ?? '—')}
                               </span>
@@ -974,7 +974,7 @@ export default function ApprovalsTab({
                 Real-time cross-referencing against verified employee directory before granting password access.
               </p>
             </div>
-            <span className="text-xs font-mono text-[#D4AF37]">
+            <span className="text-xs tabular-nums text-[#D4AF37]">
               {filteredPasswordRequests.length} Pending Password Authorization
             </span>
           </div>
@@ -1006,7 +1006,7 @@ export default function ApprovalsTab({
                     return (
                       <tr key={request.id} className="hover:bg-gray-50 dark:hover:bg-[#202020] transition-colors">
                         <td className="py-3.5 px-3">
-                          <span className="font-mono font-bold text-gray-900 dark:text-white block">
+                          <span className="tabular-nums font-bold text-gray-900 dark:text-white block">
                             {request.email || 'unknown@solarithmdesign.com'}
                           </span>
                           <span className="text-[10px] text-gray-400">
@@ -1030,7 +1030,7 @@ export default function ApprovalsTab({
                           {matchedEmployee ? (
                             <div>
                               <div className="font-semibold text-gray-900 dark:text-white">{matchedEmployee.name}</div>
-                              <span className="text-[10px] text-gray-500 dark:text-gray-400 font-mono">
+                              <span className="text-[10px] text-gray-500 dark:text-gray-400 tabular-nums">
                                 ID: {matchedEmployee.employeeId || 'EMP-?'} • {matchedEmployee.department || 'Staff'}
                               </span>
                             </div>
@@ -1039,7 +1039,7 @@ export default function ApprovalsTab({
                           )}
                         </td>
                         <td className="py-3.5 px-3">
-                          <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-gray-100 dark:bg-[#262626] text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-[#333333]">
+                          <span className="px-2 py-0.5 rounded text-[10px] tabular-nums bg-gray-100 dark:bg-[#262626] text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-[#333333]">
                             {request.type || 'PASSWORD_RESET'}
                           </span>
                         </td>
@@ -1157,7 +1157,7 @@ export default function ApprovalsTab({
             </div>
 
             <div className="text-xs text-gray-300 space-y-1">
-              <span className="font-mono text-[#D4AF37] block font-bold">
+              <span className="tabular-nums text-[#D4AF37] block font-bold">
                 {reassignTargetProject.projectNumber}
               </span>
               <p>{reassignTargetProject.projectName}</p>

@@ -43,6 +43,7 @@ import {
 } from '@/src/lib/projectUtils';
 import SearchableSelect, { SearchableSelectOption } from '@/src/components/SearchableSelect';
 import { useDebounce } from '@/src/hooks/useDebounce';
+import { useDataCache } from '@/src/components/DataCacheContext';
 import {
   Layers,
   FolderKanban,
@@ -199,13 +200,25 @@ export default function DesignStudioDashboard({
   const [subTab, setSubTab] = useState<StudioSubTab>('dashboard');
   const [projectsTab, setProjectsTab] = useState<ProjectsViewTab>('assigned');
 
-  // Firestore State
-  const [allProjects, setAllProjects] = useState<any[]>([]);
-  const [clients, setClients] = useState<any[]>([]);
-  const [scopes, setScopes] = useState<any[]>([]);
+  const {
+    projects: cachedProjects,
+    clients: cachedClients,
+    scopes: cachedScopes,
+    employees: cachedEmployees,
+    changeRequests: cachedChangeRequests,
+    setCachedProjects,
+    setCachedClients,
+    setCachedScopes,
+    setCachedChangeRequests
+  } = useDataCache();
+
+  // Firestore State (hydrated from shared DataCacheContext SSOT when available)
+  const [allProjects, setAllProjects] = useState<any[]>(() => cachedProjects || []);
+  const [clients, setClients] = useState<any[]>(() => (cachedClients as any[]) || []);
+  const [scopes, setScopes] = useState<any[]>(() => (cachedScopes as any[]) || []);
   const [designers, setDesigners] = useState<StudioDesignerOption[]>([]);
-  const [changeRequests, setChangeRequests] = useState<any[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [changeRequests, setChangeRequests] = useState<any[]>(() => cachedChangeRequests || []);
+  const [isLoading, setIsLoading] = useState(!cachedProjects);
   const [feedbackBanner, setFeedbackBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Global Search + Column-Header Filters
@@ -332,9 +345,7 @@ export default function DesignStudioDashboard({
     };
   }, [openHeaderFilter]);
 
-  // Dynamic Designers Fetch from `/employees` (SSOT) + optional `/users` (Owner only)
-  const fetchDesigners = useCallback(async () => {
-    if (!db) return;
+  const buildDesignersList = useCallback((records: Array<{ id: string; data: any }>): StudioDesignerOption[] => {
     const map = new Map<string, StudioDesignerOption>();
 
     const registerCandidate = (docId: string, data: any) => {
@@ -389,96 +400,167 @@ export default function DesignStudioDashboard({
       });
     };
 
+    records.forEach(({ id, data }) => registerCandidate(id, data));
+
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.isOwner !== b.isOwner) return a.isOwner ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+  }, []);
+
+  const fetchDesigners = useCallback(async () => {
+    if (!db) return;
+    const records: Array<{ id: string; data: any }> = [];
     try {
       const empSnap = await getDocs(collection(db, COLLECTIONS.EMPLOYEES));
-      empSnap.forEach((docSnap) => registerCandidate(docSnap.id, docSnap.data()));
+      empSnap.forEach((docSnap) => records.push({ id: docSnap.id, data: docSnap.data() }));
 
       if (isOwner) {
         try {
           const userSnap = await getDocs(collection(db, COLLECTIONS.USERS));
-          userSnap.forEach((docSnap) => {
-            const d = docSnap.data();
-            const email = safeStringIdentifier(d?.email).toLowerCase();
-            if (email && !map.has(email)) {
-              registerCandidate(docSnap.id, d);
-            }
-          });
+          userSnap.forEach((docSnap) => records.push({ id: docSnap.id, data: docSnap.data() }));
         } catch (userErr) {
           console.warn('[DesignStudio] Optional /users designer scan skipped:', userErr);
         }
       }
+      setDesigners(buildDesignersList(records));
     } catch (err) {
       console.warn('[DesignStudio] fetchDesigners error:', err);
     }
+  }, [isOwner, buildDesignersList]);
 
-    const list = Array.from(map.values()).sort((a, b) => {
-      if (a.isOwner !== b.isOwner) return a.isOwner ? -1 : 1;
-      return a.name.localeCompare(b.name);
-    });
-    setDesigners(list);
-  }, [isOwner]);
+  // Derive designers from shared DataCacheContext employees; fetch only if cache is cold
+  useEffect(() => {
+    if (cachedEmployees !== null) {
+      setDesigners(
+        buildDesignersList(
+          (cachedEmployees as any[]).map((emp, idx) => ({
+            id: String(emp?.id || idx),
+            data: emp
+          }))
+        )
+      );
+      return;
+    }
+
+    void fetchDesigners();
+  }, [cachedEmployees, buildDesignersList, fetchDesigners]);
+
+  // Keep local state mirrored to DataCacheContext SSOT updates
+  useEffect(() => {
+    if (cachedProjects !== null) {
+      setAllProjects(cachedProjects);
+      setIsLoading(false);
+    }
+  }, [cachedProjects]);
 
   useEffect(() => {
-    fetchDesigners();
-  }, [fetchDesigners]);
+    if (cachedClients !== null) {
+      setClients(cachedClients as any[]);
+    }
+  }, [cachedClients]);
 
-  // Real-time Firestore listeners
+  useEffect(() => {
+    if (cachedScopes !== null) {
+      setScopes(cachedScopes as any[]);
+    }
+  }, [cachedScopes]);
+
+  useEffect(() => {
+    if (cachedChangeRequests !== null) {
+      setChangeRequests(cachedChangeRequests);
+    }
+  }, [cachedChangeRequests]);
+
+  // Fallback Firestore listeners ONLY for collections not already cached by Universe SSOT
   useEffect(() => {
     if (!db) {
       setIsLoading(false);
       return;
     }
 
-    setIsLoading(true);
-    const unsubProjects = onSnapshot(
-      collection(db, COLLECTIONS.PROJECTS),
-      (snap) => {
-        setAllProjects(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-        setIsLoading(false);
-      },
-      (err) => {
-        console.warn('[DesignStudio] Projects listener error:', err);
-        setIsLoading(false);
-      }
-    );
+    const unsubs: (() => void)[] = [];
 
-    const unsubChangeRequests = onSnapshot(
-      collection(db, COLLECTIONS.CHANGE_REQUESTS),
-      (snap) => {
-        setChangeRequests(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-      },
-      (err) => {
-        console.warn('[DesignStudio] Change requests listener error:', err);
-      }
-    );
+    if (cachedProjects === null) {
+      setIsLoading(true);
+      unsubs.push(
+        onSnapshot(
+          collection(db, COLLECTIONS.PROJECTS),
+          (snap) => {
+            const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+            setAllProjects(list);
+            setCachedProjects(list);
+            setIsLoading(false);
+          },
+          (err) => {
+            console.warn('[DesignStudio] Projects listener error:', err);
+            setIsLoading(false);
+          }
+        )
+      );
+    }
 
-    const unsubClients = onSnapshot(
-      collection(db, COLLECTIONS.CLIENTS),
-      (snap) => {
-        setClients(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-      },
-      (err) => {
-        console.warn('[DesignStudio] Clients listener error:', err);
-      }
-    );
+    if (cachedChangeRequests === null) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, COLLECTIONS.CHANGE_REQUESTS),
+          (snap) => {
+            const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+            setChangeRequests(list);
+            setCachedChangeRequests(list);
+          },
+          (err) => {
+            console.warn('[DesignStudio] Change requests listener error:', err);
+          }
+        )
+      );
+    }
 
-    const unsubScopes = onSnapshot(
-      collection(db, COLLECTIONS.SCOPES),
-      (snap) => {
-        setScopes(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-      },
-      (err) => {
-        console.warn('[DesignStudio] Scopes listener error:', err);
-      }
-    );
+    if (cachedClients === null) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, COLLECTIONS.CLIENTS),
+          (snap) => {
+            const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+            setClients(list);
+            setCachedClients(list as any);
+          },
+          (err) => {
+            console.warn('[DesignStudio] Clients listener error:', err);
+          }
+        )
+      );
+    }
+
+    if (cachedScopes === null) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, COLLECTIONS.SCOPES),
+          (snap) => {
+            const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+            setScopes(list);
+            setCachedScopes(list as any);
+          },
+          (err) => {
+            console.warn('[DesignStudio] Scopes listener error:', err);
+          }
+        )
+      );
+    }
 
     return () => {
-      unsubProjects();
-      unsubChangeRequests();
-      unsubClients();
-      unsubScopes();
+      unsubs.forEach((u) => u());
     };
-  }, []);
+  }, [
+    cachedProjects === null,
+    cachedChangeRequests === null,
+    cachedClients === null,
+    cachedScopes === null,
+    setCachedProjects,
+    setCachedChangeRequests,
+    setCachedClients,
+    setCachedScopes
+  ]);
 
   useEffect(() => {
     if (!isOwner && projectsTab === 'all_projects') {
@@ -1312,7 +1394,7 @@ export default function DesignStudioDashboard({
       });
     } else if (scopeSegments.length > 1) {
       const defaultDes = safeStringIdentifier(project.designerEmail).toLowerCase();
-      scopeSegments.forEach((seg) => {
+      scopeSegments.forEach((seg: string) => {
         initialAssignedScopes[seg] = defaultDes;
       });
     }

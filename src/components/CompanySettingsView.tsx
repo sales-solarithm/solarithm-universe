@@ -29,6 +29,7 @@ import {
   defaultCompanySettings
 } from '@/src/lib/useCompanySettings';
 import { useTheme } from '@/src/context/ThemeContext';
+import ConfirmModal from '@/src/components/ConfirmModal';
 
 interface CompanySettingsViewProps {
   onNavigateToBilling?: () => void;
@@ -69,6 +70,7 @@ export default function CompanySettingsView({ onNavigateToBilling }: CompanySett
   const [isDirty, setIsDirty] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
   const [toastType, setToastType] = useState<'success' | 'info' | 'error'>('info');
+  const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
   const toastTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
@@ -143,13 +145,16 @@ export default function CompanySettingsView({ onNavigateToBilling }: CompanySett
   };
 
   const handleResetToDefaults = () => {
-    if (window.confirm('Reset company profile, branding, and dual bank details to system defaults?')) {
-      const defaults = defaultCompanySettings();
-      setForm(defaults);
-      saveCompanySettings(defaults);
-      setIsDirty(false);
-      showToast('Settings reset to default configuration', 'info');
-    }
+    setIsResetConfirmOpen(true);
+  };
+
+  const executeResetToDefaults = () => {
+    const defaults = defaultCompanySettings();
+    setForm(defaults);
+    saveCompanySettings(defaults);
+    setIsDirty(false);
+    setIsResetConfirmOpen(false);
+    showToast('Settings reset to default configuration', 'info');
   };
 
   const completedAssetsCount = [
@@ -646,6 +651,16 @@ export default function CompanySettingsView({ onNavigateToBilling }: CompanySett
           </div>
         </div>
       </div>
+
+      <ConfirmModal
+        isOpen={isResetConfirmOpen}
+        onClose={() => setIsResetConfirmOpen(false)}
+        onConfirm={executeResetToDefaults}
+        title="Reset Company Settings"
+        message="Reset company profile, branding, and dual bank details to system defaults?"
+        confirmText="Reset to Defaults"
+        variant="warning"
+      />
     </div>
   );
 }

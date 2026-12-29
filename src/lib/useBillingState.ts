@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import {
   collection,
   onSnapshot,
@@ -9,7 +9,8 @@ import {
   updateDoc,
   runTransaction
 } from 'firebase/firestore';
-import { db } from './firebase';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth, db } from './firebase';
 import { COLLECTIONS } from '@/src/config/schema';
 import { sanitizeFirestorePayload } from './firestoreSanitizer';
 import {
@@ -168,125 +169,155 @@ function computeMaxSequenceNext(
   return highestNext;
 }
 
-export function useBillingState() {
-  const [settings, setSettingsState] = useState<InvoiceSettings>(getInitialSettings);
-  const [invoices, setInvoicesState] = useState<InvoiceData[]>(getInitialInvoices);
-  const [currentInvoice, setCurrentInvoice] = useState<InvoiceData>(() => blankInvoice(getInitialSettings()));
-  const [isDirty, setIsDirty] = useState<boolean>(false);
-  const [isLoaded, setIsLoaded] = useState<boolean>(false);
+interface BillingSharedSnapshot {
+  settings: InvoiceSettings;
+  invoices: InvoiceData[];
+  isLoaded: boolean;
+}
 
-  const invoicesRef = useRef<InvoiceData[]>(invoices);
-  useEffect(() => {
-    invoicesRef.current = invoices;
-  }, [invoices]);
+let billingStoreSnapshot: BillingSharedSnapshot = {
+  settings: getInitialSettings(),
+  invoices: getInitialInvoices(),
+  isLoaded: false
+};
 
-  const settingsRef = useRef<InvoiceSettings>(settings);
-  useEffect(() => {
-    settingsRef.current = settings;
-  }, [settings]);
+const billingStoreSubscribers = new Set<() => void>();
+let billingSettingsUnsub: (() => void) | null = null;
+let billingInvoicesUnsub: (() => void) | null = null;
+let billingAuthUnsub: (() => void) | null = null;
+let billingSafetyTimer: ReturnType<typeof setTimeout> | null = null;
+let billingCurrentUid: string | null = null;
+let billingSettingsExists: boolean | null = null;
+let invoicesLoadedFromFirestore = false;
+let hasAttemptedSeed = false;
 
-  const billingSettingsExistsRef = useRef<boolean | null>(null);
-  const invoicesLoadedFromFirestoreRef = useRef<boolean>(false);
-  const hasAttemptedSeedRef = useRef<boolean>(false);
-
-  const trySeedBillingSettingsOnce = useCallback(async (firestoreInvoices: InvoiceData[]) => {
-    if (!db) return;
-    if (hasAttemptedSeedRef.current) return;
-    if (billingSettingsExistsRef.current !== false) return;
-    if (!invoicesLoadedFromFirestoreRef.current) return;
-
-    hasAttemptedSeedRef.current = true;
-    const billingSettingsRef = doc(db, 'metadata', 'billingSettings');
-    const cur = settingsRef.current;
-
-    const seededNextGst = computeMaxSequenceNext(
-      firestoreInvoices,
-      true,
-      cur.nextGstInvNo || cur.nextInvNo || 'IN-SRD-2026-38'
-    );
-    const seededNextNonGst = computeMaxSequenceNext(
-      firestoreInvoices,
-      false,
-      cur.nextNonGstInvNo || 'BILL-SRD-2026-01'
-    );
-
+function notifyBillingSubscribers() {
+  billingStoreSubscribers.forEach((cb) => {
     try {
-      await runTransaction(db, async (tx) => {
-        const snap = await tx.get(billingSettingsRef);
-        if (snap.exists()) return;
-        const seedPayload = sanitizeFirestorePayload({
-          nextGstInvNo: seededNextGst,
-          nextInvNo: seededNextGst,
-          nextNonGstInvNo: seededNextNonGst,
-          terms: Array.isArray(cur.terms) && cur.terms.length ? cur.terms : defaultSettings().terms,
-          defaultGST: cur.defaultGST || defaultSettings().defaultGST,
-          updatedAt: new Date().toISOString()
-        });
-        tx.set(billingSettingsRef, seedPayload, { merge: true });
-      });
-    } catch (err) {
-      console.warn('[useBillingState] Failed seeding /metadata/billingSettings:', err);
-      hasAttemptedSeedRef.current = false;
-    }
-  }, []);
+      cb();
+    } catch {}
+  });
+}
 
-  // Firestore real-time subscription for shared /metadata/billingSettings across all owners
-  useEffect(() => {
-    if (!db) return;
+function updateBillingStore(patch: Partial<BillingSharedSnapshot>) {
+  billingStoreSnapshot = { ...billingStoreSnapshot, ...patch };
+  notifyBillingSubscribers();
+}
+
+async function trySeedBillingSettingsOnce(firestoreInvoices: InvoiceData[]) {
+  if (!db) return;
+  if (hasAttemptedSeed) return;
+  if (billingSettingsExists !== false) return;
+  if (!invoicesLoadedFromFirestore) return;
+
+  hasAttemptedSeed = true;
+  const billingSettingsRef = doc(db, 'metadata', 'billingSettings');
+  const cur = billingStoreSnapshot.settings;
+
+  const seededNextGst = computeMaxSequenceNext(
+    firestoreInvoices,
+    true,
+    cur.nextGstInvNo || cur.nextInvNo || 'IN-SRD-2026-38'
+  );
+  const seededNextNonGst = computeMaxSequenceNext(
+    firestoreInvoices,
+    false,
+    cur.nextNonGstInvNo || 'BILL-SRD-2026-01'
+  );
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(billingSettingsRef);
+      if (snap.exists()) return;
+      const seedPayload = sanitizeFirestorePayload({
+        nextGstInvNo: seededNextGst,
+        nextInvNo: seededNextGst,
+        nextNonGstInvNo: seededNextNonGst,
+        terms: Array.isArray(cur.terms) && cur.terms.length ? cur.terms : defaultSettings().terms,
+        defaultGST: cur.defaultGST || defaultSettings().defaultGST,
+        updatedAt: new Date().toISOString()
+      });
+      tx.set(billingSettingsRef, seedPayload, { merge: true });
+    });
+  } catch (err) {
+    console.warn('[useBillingState] Failed seeding /metadata/billingSettings:', err);
+    hasAttemptedSeed = false;
+  }
+}
+
+function detachBillingFirestoreListeners() {
+  if (billingSafetyTimer) {
+    clearTimeout(billingSafetyTimer);
+    billingSafetyTimer = null;
+  }
+  if (billingSettingsUnsub) {
+    billingSettingsUnsub();
+    billingSettingsUnsub = null;
+  }
+  if (billingInvoicesUnsub) {
+    billingInvoicesUnsub();
+    billingInvoicesUnsub = null;
+  }
+}
+
+function attachBillingFirestoreListeners() {
+  detachBillingFirestoreListeners();
+  if (!db) {
+    updateBillingStore({ isLoaded: true });
+    return;
+  }
+
+  billingSafetyTimer = setTimeout(() => {
+    updateBillingStore({ isLoaded: true });
+  }, 8000);
+
+  // 1. /metadata/billingSettings (owner-only per rules; permission denied gracefully ignored)
+  try {
     const billingSettingsRef = doc(db, 'metadata', 'billingSettings');
-    const unsubscribe = onSnapshot(
+    billingSettingsUnsub = onSnapshot(
       billingSettingsRef,
       (snap) => {
         if (snap.exists()) {
-          billingSettingsExistsRef.current = true;
+          billingSettingsExists = true;
           const remote = snap.data() as Partial<InvoiceSettings>;
-          setSettingsState((prev) => {
-            const nextGst = remote.nextGstInvNo || remote.nextInvNo || prev.nextGstInvNo || prev.nextInvNo;
-            const nextNonGst = remote.nextNonGstInvNo || prev.nextNonGstInvNo;
-            const merged: InvoiceSettings = {
-              ...prev,
-              terms: Array.isArray(remote.terms) && remote.terms.length ? remote.terms : prev.terms,
-              defaultGST: remote.defaultGST ? { ...prev.defaultGST, ...remote.defaultGST } : prev.defaultGST,
-              nextInvNo: nextGst,
-              nextGstInvNo: nextGst,
-              nextNonGstInvNo: nextNonGst
-            };
-            settingsRef.current = merged;
-            try {
-              localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(merged));
-            } catch (e) {
-              console.error('Error caching billingSettings to localStorage:', e);
-            }
-            return merged;
-          });
+          const prev = billingStoreSnapshot.settings;
+          const nextGst = remote.nextGstInvNo || remote.nextInvNo || prev.nextGstInvNo || prev.nextInvNo;
+          const nextNonGst = remote.nextNonGstInvNo || prev.nextNonGstInvNo;
+          const merged: InvoiceSettings = {
+            ...prev,
+            terms: Array.isArray(remote.terms) && remote.terms.length ? remote.terms : prev.terms,
+            defaultGST: remote.defaultGST ? { ...prev.defaultGST, ...remote.defaultGST } : prev.defaultGST,
+            nextInvNo: nextGst,
+            nextGstInvNo: nextGst,
+            nextNonGstInvNo: nextNonGst
+          };
+          try {
+            localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(merged));
+          } catch {}
+          updateBillingStore({ settings: merged });
         } else {
-          billingSettingsExistsRef.current = false;
-          if (invoicesLoadedFromFirestoreRef.current) {
-            void trySeedBillingSettingsOnce(invoicesRef.current);
+          billingSettingsExists = false;
+          if (invoicesLoadedFromFirestore) {
+            void trySeedBillingSettingsOnce(billingStoreSnapshot.invoices);
           }
         }
       },
-      (err) => {
-        console.warn('[useBillingState] Error subscribing to /metadata/billingSettings:', err);
+      () => {
+        // Graceful fallback on permission-pending or employee views
       }
     );
-    return () => unsubscribe();
-  }, [trySeedBillingSettingsOnce]);
+  } catch {}
 
-  // Firestore subscription for invoices collection
-  useEffect(() => {
-    if (!db) {
-      setIsLoaded(true);
-      return;
-    }
-    const safetyTimer = setTimeout(() => {
-      setIsLoaded(true);
-    }, 8000);
+  // 2. /invoices collection (single authoritative real-time subscription)
+  try {
     const invoicesCollRef = collection(db, COLLECTIONS.INVOICES);
-    const unsubscribe = onSnapshot(
+    billingInvoicesUnsub = onSnapshot(
       invoicesCollRef,
       (snapshot) => {
-        clearTimeout(safetyTimer);
+        if (billingSafetyTimer) {
+          clearTimeout(billingSafetyTimer);
+          billingSafetyTimer = null;
+        }
         const firestoreInvoices = snapshot.docs.map((d) => {
           const raw = d.data() as InvoiceData;
           return {
@@ -296,31 +327,109 @@ export function useBillingState() {
         });
 
         const sortedInvoices = [...firestoreInvoices].sort(compareInvoicesDateDesc);
-        invoicesRef.current = sortedInvoices;
-        invoicesLoadedFromFirestoreRef.current = true;
-        setInvoicesState(sortedInvoices);
+        invoicesLoadedFromFirestore = true;
         try {
           localStorage.setItem(STORAGE_KEYS.invoices, JSON.stringify(sortedInvoices));
-        } catch (e) {
-          console.error('Error caching Firestore invoices to localStorage:', e);
-        }
-        setIsLoaded(true);
+        } catch {}
+        updateBillingStore({ invoices: sortedInvoices, isLoaded: true });
 
-        if (billingSettingsExistsRef.current === false) {
+        if (billingSettingsExists === false) {
           void trySeedBillingSettingsOnce(sortedInvoices);
         }
       },
       (err) => {
-        clearTimeout(safetyTimer);
-        console.error('Error subscribing to invoices collection:', err);
-        setIsLoaded(true);
+        if (billingSafetyTimer) {
+          clearTimeout(billingSafetyTimer);
+          billingSafetyTimer = null;
+        }
+        console.warn('[useBillingState] Invoices listener notice:', err?.message || err);
+        updateBillingStore({ isLoaded: true });
       }
     );
-    return () => {
-      clearTimeout(safetyTimer);
-      unsubscribe();
-    };
-  }, [trySeedBillingSettingsOnce]);
+  } catch {
+    updateBillingStore({ isLoaded: true });
+  }
+}
+
+function subscribeBillingStore(listener: () => void): () => void {
+  billingStoreSubscribers.add(listener);
+
+  if (billingStoreSubscribers.size === 1) {
+    if (!db) {
+      updateBillingStore({ isLoaded: true });
+    } else if (auth) {
+      if (auth.currentUser) {
+        billingCurrentUid = auth.currentUser.uid;
+        attachBillingFirestoreListeners();
+      }
+      billingAuthUnsub = onAuthStateChanged(auth, (user) => {
+        const nextUid = user?.uid || null;
+        if (!nextUid) {
+          billingCurrentUid = null;
+          billingSettingsExists = null;
+          invoicesLoadedFromFirestore = false;
+          hasAttemptedSeed = false;
+          detachBillingFirestoreListeners();
+          updateBillingStore({ invoices: [], isLoaded: false });
+          return;
+        }
+        if (nextUid !== billingCurrentUid || !billingInvoicesUnsub) {
+          billingCurrentUid = nextUid;
+          attachBillingFirestoreListeners();
+        }
+      });
+    } else {
+      attachBillingFirestoreListeners();
+    }
+  }
+
+  return () => {
+    billingStoreSubscribers.delete(listener);
+    if (billingStoreSubscribers.size === 0) {
+      detachBillingFirestoreListeners();
+      if (billingAuthUnsub) {
+        billingAuthUnsub();
+        billingAuthUnsub = null;
+      }
+      billingCurrentUid = null;
+    }
+  };
+}
+
+/**
+ * Shared read-only hook for consuming the single authoritative `/invoices` Firestore subscription
+ * (used by app/page.tsx so Universe + Billing share 1 live listener).
+ */
+export function useSharedInvoices(enabled: boolean = true): {
+  invoices: InvoiceData[];
+  isLoaded: boolean;
+} {
+  const [storeState, setStoreState] = useState<BillingSharedSnapshot>(billingStoreSnapshot);
+
+  useEffect(() => {
+    if (!enabled) return;
+    const sync = () => setStoreState(billingStoreSnapshot);
+    sync();
+    return subscribeBillingStore(sync);
+  }, [enabled]);
+
+  return {
+    invoices: enabled ? storeState.invoices : [],
+    isLoaded: enabled ? storeState.isLoaded : false
+  };
+}
+
+export function useBillingState() {
+  const [storeState, setStoreState] = useState<BillingSharedSnapshot>(billingStoreSnapshot);
+  const { settings, invoices, isLoaded } = storeState;
+  const [currentInvoice, setCurrentInvoice] = useState<InvoiceData>(() => blankInvoice(settings));
+  const [isDirty, setIsDirty] = useState<boolean>(false);
+
+  useEffect(() => {
+    const sync = () => setStoreState(billingStoreSnapshot);
+    sync();
+    return subscribeBillingStore(sync);
+  }, []);
 
   // Auto-refresh untouched new drafts when another owner advances nextGstInvNo / nextNonGstInvNo
   useEffect(() => {
@@ -343,24 +452,27 @@ export function useBillingState() {
     const handleCompanyUpdate = (e: any) => {
       if (e.detail) {
         const updatedComp: CompanySettings = e.detail;
-        setSettingsState((prev) => ({
-          ...prev,
-          companyName: updatedComp.companyName,
-          tagline: updatedComp.tagline,
-          gstin: updatedComp.gstin,
-          phone: updatedComp.phone,
-          email: updatedComp.email,
-          address: updatedComp.address,
-          logo: updatedComp.logo,
-          bank: {
-            name: updatedComp.bank.name,
-            acc: updatedComp.bank.acc,
-            accName: updatedComp.bank.accName,
-            ifsc: updatedComp.bank.ifsc,
-            upi: updatedComp.bank.upi,
-            branch: updatedComp.bank.branch
+        const prev = billingStoreSnapshot.settings;
+        updateBillingStore({
+          settings: {
+            ...prev,
+            companyName: updatedComp.companyName,
+            tagline: updatedComp.tagline,
+            gstin: updatedComp.gstin,
+            phone: updatedComp.phone,
+            email: updatedComp.email,
+            address: updatedComp.address,
+            logo: updatedComp.logo,
+            bank: {
+              name: updatedComp.bank.name,
+              acc: updatedComp.bank.acc,
+              accName: updatedComp.bank.accName,
+              ifsc: updatedComp.bank.ifsc,
+              upi: updatedComp.bank.upi,
+              branch: updatedComp.bank.branch
+            }
           }
-        }));
+        });
       }
     };
     window.addEventListener('solarithm_company_settings_changed', handleCompanyUpdate);
@@ -385,8 +497,7 @@ export function useBillingState() {
       );
     }
 
-    settingsRef.current = normalizedSettings;
-    setSettingsState(normalizedSettings);
+    updateBillingStore({ settings: normalizedSettings });
     try {
       localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(normalizedSettings));
     } catch (e) {
@@ -397,8 +508,7 @@ export function useBillingState() {
   const saveInvoices = useCallback(
     (newInvoices: InvoiceData[]) => {
       const sorted = [...newInvoices].sort(compareInvoicesDateDesc);
-      invoicesRef.current = sorted;
-      setInvoicesState(sorted);
+      updateBillingStore({ invoices: sorted });
       try {
         localStorage.setItem(STORAGE_KEYS.invoices, JSON.stringify(sorted));
       } catch (e) {
@@ -412,14 +522,14 @@ export function useBillingState() {
 
   const startNewInvoice = useCallback((isGst: boolean = true) => {
     const company = typeof window !== 'undefined' ? getInitialCompanySettings() : defaultCompanySettings();
-    const fresh = blankInvoice(settingsRef.current, company, isGst);
+    const fresh = blankInvoice(billingStoreSnapshot.settings, company, isGst);
     setCurrentInvoice(fresh);
     setIsDirty(false);
     return fresh;
   }, []);
 
   const loadInvoice = useCallback((id: string) => {
-    const found = invoices.find((x) => x.id === id);
+    const found = billingStoreSnapshot.invoices.find((x) => x.id === id);
     if (!found) return null;
     const copy: InvoiceData = JSON.parse(JSON.stringify(found));
     copy._isNew = false;
@@ -440,12 +550,12 @@ export function useBillingState() {
     setCurrentInvoice(copy);
     setIsDirty(false);
     return copy;
-  }, [invoices]);
+  }, []);
 
   const duplicateInvoice = useCallback(() => {
     if (currentInvoice._isNew) return null;
     const isGst = isInvoiceGST(currentInvoice);
-    const curSettings = settingsRef.current;
+    const curSettings = billingStoreSnapshot.settings;
     const copy: InvoiceData = JSON.parse(JSON.stringify(currentInvoice));
     copy.id = uid('inv');
     copy._isNew = true;
@@ -475,7 +585,7 @@ export function useBillingState() {
         invoiceToSave.advance
       );
 
-      const currentList = invoicesRef.current;
+      const currentList = billingStoreSnapshot.invoices;
       const isNewDraft = Boolean(invoiceToSave._isNew);
       const isExistingInvoice =
         !isNewDraft &&
@@ -521,7 +631,7 @@ export function useBillingState() {
             }
           });
 
-          const curSettings = settingsRef.current;
+          const curSettings = billingStoreSnapshot.settings;
           const localCounterAtStart = isGst
             ? String(curSettings.nextGstInvNo || curSettings.nextInvNo || 'IN-SRD-2026-38').trim()
             : String(curSettings.nextNonGstInvNo || 'BILL-SRD-2026-01').trim();
@@ -647,7 +757,7 @@ export function useBillingState() {
         // Offline / no-db fallback
         const localPayload = sanitizeFirestorePayload({ ...baseData }) as InvoiceData;
         if (isNewDraft) {
-          const curSettings = settingsRef.current;
+          const curSettings = billingStoreSnapshot.settings;
           if (isGst) {
             const currentGstCounter = curSettings.nextGstInvNo || curSettings.nextInvNo;
             if (localPayload.invNo === currentGstCounter) {
@@ -664,8 +774,7 @@ export function useBillingState() {
       }
 
       if (updatedSettingsSnapshot) {
-        settingsRef.current = updatedSettingsSnapshot;
-        setSettingsState(updatedSettingsSnapshot);
+        updateBillingStore({ settings: updatedSettingsSnapshot });
         try {
           localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(updatedSettingsSnapshot));
         } catch (e) {
@@ -681,8 +790,7 @@ export function useBillingState() {
         updatedInvoices.push(finalSavedData);
       }
       updatedInvoices.sort(compareInvoicesDateDesc);
-      invoicesRef.current = updatedInvoices;
-      setInvoicesState(updatedInvoices);
+      updateBillingStore({ invoices: updatedInvoices });
       try {
         localStorage.setItem(STORAGE_KEYS.invoices, JSON.stringify(updatedInvoices));
       } catch (e) {
@@ -708,9 +816,8 @@ export function useBillingState() {
         }
       }
 
-      const updated = invoicesRef.current.filter((x) => x.id !== id).sort(compareInvoicesDateDesc);
-      invoicesRef.current = updated;
-      setInvoicesState(updated);
+      const updated = billingStoreSnapshot.invoices.filter((x) => x.id !== id).sort(compareInvoicesDateDesc);
+      updateBillingStore({ invoices: updated });
 
       try {
         localStorage.setItem(STORAGE_KEYS.invoices, JSON.stringify(updated));
@@ -719,7 +826,7 @@ export function useBillingState() {
       }
 
       if (currentInvoice.id === id) {
-        setCurrentInvoice(blankInvoice(settingsRef.current));
+        setCurrentInvoice(blankInvoice(billingStoreSnapshot.settings));
         setIsDirty(false);
       }
     },
@@ -744,34 +851,30 @@ export function useBillingState() {
         await updateDoc(doc(db, COLLECTIONS.INVOICES, id), sanitizeFirestorePayload(firestoreUpdate));
       }
 
-      setInvoicesState((prev) => {
-        const updatedInvoices = prev.map((inv) => {
-          if (inv.id === id) {
-            const updated: InvoiceData = {
-              ...inv,
-              status: newStatus,
-              updatedAt: nowIsoStr
-            };
-            if (amountReceived !== undefined && !isNaN(amountReceived)) {
-              updated.amountReceived = amountReceived;
-            }
-            return updated;
+      const updatedInvoices = billingStoreSnapshot.invoices.map((inv) => {
+        if (inv.id === id) {
+          const updated: InvoiceData = {
+            ...inv,
+            status: newStatus,
+            updatedAt: nowIsoStr
+          };
+          if (amountReceived !== undefined && !isNaN(amountReceived)) {
+            updated.amountReceived = amountReceived;
           }
-          return inv;
-        });
-        updatedInvoices.sort(compareInvoicesDateDesc);
-        invoicesRef.current = updatedInvoices;
-
-        try {
-          localStorage.setItem(STORAGE_KEYS.invoices, JSON.stringify(updatedInvoices));
-        } catch (e) {
-          console.error('Error mirroring invoice status locally:', e);
+          return updated;
         }
-
-        return updatedInvoices;
+        return inv;
       });
+      updatedInvoices.sort(compareInvoicesDateDesc);
+      updateBillingStore({ invoices: updatedInvoices });
 
-      const matchingInv = invoicesRef.current.find((x) => x.id === id);
+      try {
+        localStorage.setItem(STORAGE_KEYS.invoices, JSON.stringify(updatedInvoices));
+      } catch (e) {
+        console.error('Error mirroring invoice status locally:', e);
+      }
+
+      const matchingInv = updatedInvoices.find((x) => x.id === id);
       if (matchingInv && knownProjects.length > 0) {
         await syncInvoiceProjectsToFirestore({ ...matchingInv, status: newStatus }, newStatus, knownProjects).catch((e) =>
           console.warn('Error syncing projects in updateInvoiceStatus:', e)
@@ -854,19 +957,18 @@ export function useBillingState() {
         return { newStatus, newAmountReceived: newAmountReceivedTotal };
       });
 
-      // Optimistic local mirror
-      setInvoicesState((prev) =>
-        prev.map((inv) =>
-          inv.id === invoiceId
-            ? { ...inv, status: result.newStatus, amountReceived: result.newAmountReceived }
-            : inv
-        )
+      const updatedInvoices = billingStoreSnapshot.invoices.map((inv) =>
+        inv.id === invoiceId
+          ? { ...inv, status: result.newStatus, amountReceived: result.newAmountReceived }
+          : inv
       );
+      updateBillingStore({ invoices: updatedInvoices });
+
       setCurrentInvoice((curr) =>
         curr.id === invoiceId ? { ...curr, status: result.newStatus, amountReceived: result.newAmountReceived } : curr
       );
 
-      const invToSync = invoicesRef.current.find((x) => x.id === invoiceId);
+      const invToSync = updatedInvoices.find((x) => x.id === invoiceId);
       if (invToSync && knownProjects.length > 0) {
         syncInvoiceProjectsToFirestore({ ...invToSync, status: result.newStatus }, result.newStatus, knownProjects).catch((e) =>
           console.warn('Error syncing projects in logRevenueForInvoice:', e)

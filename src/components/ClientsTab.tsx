@@ -142,6 +142,18 @@ export default function ClientsTab({
   // Selection state
   const [selectedClientIds, setSelectedClientIds] = useState<Set<string>>(new Set());
 
+  // Non-blocking toast notification
+  const [toastNotice, setToastNotice] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
+  const toastTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = useCallback((text: string, type: 'success' | 'error' | 'info' = 'info') => {
+    setToastNotice({ text, type });
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastNotice(null), 4000);
+  }, []);
+  React.useEffect(() => () => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+  }, []);
+
   // Filter toolbar states
   const [searchQuery, setSearchQuery] = useState('');
   const debouncedSearchQuery = useDebounce(searchQuery, 200);
@@ -425,7 +437,7 @@ export default function ClientsTab({
           normalizeCategoryKey(c.pricingCategory || 'T1') === sourceKey
       );
       if (targets.length === 0) {
-        alert(`No clients currently matched source tier ${bulkSourceTier}.`);
+        showToast(`No clients currently matched source tier ${bulkSourceTier}.`, 'info');
         return;
       }
 
@@ -484,7 +496,7 @@ export default function ClientsTab({
       setSelectedClientIds(new Set());
     } catch (err) {
       console.error('Error executing bulk category change:', err);
-      alert('Failed to execute bulk category migration.');
+      showToast('Failed to execute bulk category migration.', 'error');
     } finally {
       setIsBulkProcessing(false);
     }
@@ -540,7 +552,7 @@ export default function ClientsTab({
       setSelectedClientIds(new Set());
     } catch (err) {
       console.error('Error bulk reassigning sales rep:', err);
-      alert('Failed to reassign sales representatives.');
+      showToast('Failed to reassign sales representatives.', 'error');
     } finally {
       setIsBulkProcessing(false);
     }
@@ -549,7 +561,7 @@ export default function ClientsTab({
   // Sweep and adopt orphan clients
   const handleSweepOrphanedClients = async () => {
     if (orphanClients.length === 0) {
-      alert('No orphaned client accounts detected! All clients have valid sales attributions.');
+      showToast('No orphaned client accounts detected! All clients have valid sales attributions.', 'info');
       return;
     }
 
@@ -590,7 +602,7 @@ export default function ClientsTab({
       setIsSyncOrphansModalOpen(false);
     } catch (err) {
       console.error('Error sweeping orphan clients:', err);
-      alert('Failed to adopt orphan clients.');
+      showToast('Failed to adopt orphan clients.', 'error');
     } finally {
       setIsBulkProcessing(false);
     }
@@ -615,7 +627,7 @@ export default function ClientsTab({
       setClientToDelete(null);
     } catch (err) {
       console.error('Error deleting client:', err);
-      alert('Failed to delete client record.');
+      showToast('Failed to delete client record.', 'error');
     } finally {
       setIsBulkProcessing(false);
     }
@@ -683,7 +695,7 @@ export default function ClientsTab({
       });
     } catch (err) {
       console.error('Error scheduling tier transition:', err);
-      alert('Failed to save tier transition.');
+      showToast('Failed to save tier transition.', 'error');
     } finally {
       setSavingTierHistory(false);
     }
@@ -691,6 +703,33 @@ export default function ClientsTab({
 
   return (
     <div className="space-y-6">
+      {toastNotice && (
+        <div
+          role="status"
+          className={`fixed bottom-6 right-6 z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-2xl border text-xs font-semibold backdrop-blur-md transition-all ${
+            toastNotice.type === 'success'
+              ? 'bg-white dark:bg-emerald-950/90 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
+              : toastNotice.type === 'error'
+              ? 'bg-white dark:bg-rose-950/90 text-rose-700 dark:text-rose-300 border-rose-500/40'
+              : 'bg-white dark:bg-[#1E1E1E]/95 text-[#D4AF37] border-[#D4AF37]/40'
+          }`}
+        >
+          {toastNotice.type === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-500" />
+          ) : (
+            <AlertCircle className={`w-4 h-4 shrink-0 ${toastNotice.type === 'error' ? 'text-rose-500' : 'text-[#D4AF37]'}`} />
+          )}
+          <span>{toastNotice.text}</span>
+          <button
+            type="button"
+            onClick={() => setToastNotice(null)}
+            className="ml-1 p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10"
+            aria-label="Dismiss notification"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
       {/* Top Banner / Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-5 rounded-2xl bg-white dark:bg-gradient-to-r dark:from-[#181818] dark:to-[#121212] border border-gray-200 dark:border-[#262626] shadow-xl">
         <div className="flex items-center space-x-3.5">
@@ -700,7 +739,7 @@ export default function ClientsTab({
           <div>
             <div className="flex items-center gap-2">
               <h2 className="text-xl font-bold text-gray-900 dark:text-white tracking-wide">Enterprise Client Management</h2>
-              <span className="text-xs px-2.5 py-0.5 rounded-full bg-gray-100 dark:bg-[#242424] text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-[#333333] font-mono">
+              <span className="text-xs px-2.5 py-0.5 rounded-full bg-gray-100 dark:bg-[#242424] text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-[#333333] tabular-nums">
                 {filteredClients.length} of {clients.length} Clients
               </span>
               {orphanClients.length > 0 && (
@@ -1009,7 +1048,7 @@ export default function ClientsTab({
                         <div className="text-[11px] text-gray-500 dark:text-gray-400 flex items-center gap-1.5 mt-0.5">
                           {client.contactPerson && <span>{client.contactPerson}</span>}
                           {client.gstin && (
-                            <span className="font-mono text-[10px] text-gray-600 dark:text-gray-400 bg-gray-100 dark:bg-[#222222] px-1.5 py-0.2 rounded border border-gray-200 dark:border-[#333333]">
+                            <span className="tabular-nums text-[10px] text-gray-600 dark:text-gray-400 bg-gray-100 dark:bg-[#222222] px-1.5 py-0.2 rounded border border-gray-200 dark:border-[#333333]">
                               {client.gstin}
                             </span>
                           )}
@@ -1024,7 +1063,7 @@ export default function ClientsTab({
                           </div>
                         )}
                         {client.phone && (
-                          <div className="text-[10px] text-gray-500 dark:text-gray-400 font-mono mt-0.5">
+                          <div className="text-[10px] text-gray-500 dark:text-gray-400 tabular-nums mt-0.5">
                             {client.phone}
                           </div>
                         )}
@@ -1038,7 +1077,7 @@ export default function ClientsTab({
 
                       {/* Proposal Ref & Date */}
                       <td className="py-3.5 px-4">
-                        <div className="font-mono text-xs text-[#D4AF37]">
+                        <div className="tabular-nums text-xs text-[#D4AF37]">
                           {client.proposalNumber || 'Direct Onboarding'}
                         </div>
                         <div className="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5">
@@ -1067,7 +1106,7 @@ export default function ClientsTab({
                       {/* Pricing Tier / Model */}
                       <td className="py-3.5 px-4">
                         <div className="flex items-center gap-1.5">
-                          <span className="px-2 py-0.5 rounded-md font-mono font-bold text-xs bg-gray-100 dark:bg-[#242424] text-[#D4AF37] border border-gray-200 dark:border-[#3A3A3A]">
+                          <span className="px-2 py-0.5 rounded-md tabular-nums font-bold text-xs bg-gray-100 dark:bg-[#242424] text-[#D4AF37] border border-gray-200 dark:border-[#3A3A3A]">
                             {client.pricingCategory || 'T1'}
                           </span>
                           {isRetainer ? (
@@ -1218,7 +1257,7 @@ export default function ClientsTab({
                         >
                           <div className="space-y-1">
                             <div className="flex items-center space-x-2">
-                              <span className="font-mono font-bold text-sm text-[#D4AF37]">
+                              <span className="tabular-nums font-bold text-sm text-[#D4AF37]">
                                 {h.tier} Tier
                               </span>
                               {isCurrent && (
@@ -1232,7 +1271,7 @@ export default function ClientsTab({
                             </div>
                           </div>
                           <div className="text-right text-xs">
-                            <div className="font-mono text-gray-200">
+                            <div className="tabular-nums text-gray-200">
                               {h.effectiveFrom} {h.effectiveTo ? `→ ${h.effectiveTo}` : '→ Present'}
                             </div>
                             {h.updatedBy && (
