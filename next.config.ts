@@ -4,6 +4,9 @@ const nextConfig: NextConfig = {
   output: 'export',
   devIndicators: false,
   reactStrictMode: true,
+  env: {
+    NEXT_PUBLIC_REACH_ENABLE_SERVER_AGGREGATION: 'true',
+  },
   images: {
     unoptimized: true,
     remotePatterns: [

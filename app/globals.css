@@ -544,6 +544,58 @@ html.light .bg-\[\#D4AF37\] * {
   color: #000000 !important;
 }
 
+/* Safeguard contrast for dark & solid-color buttons/badges against light-mode .text-white inversion */
+html:not(.dark) .bg-gray-900.text-white,
+html:not(.dark) .bg-slate-900.text-white,
+html:not(.dark) .bg-slate-800.text-white,
+html:not(.dark) .bg-zinc-900.text-white,
+html:not(.dark) .bg-neutral-900.text-white,
+html:not(.dark) .bg-black.text-white,
+html:not(.dark) .bg-\[\#7C6328\].text-white,
+html:not(.dark) .bg-red-600.text-white,
+html:not(.dark) .bg-emerald-600.text-white,
+html:not(.dark) .bg-blue-600.text-white,
+html:not(.dark) .bg-indigo-600.text-white,
+html:not(.dark) .bg-amber-600.text-white,
+html:not(.dark) .bg-gray-900 .text-white,
+html:not(.dark) .bg-slate-900 .text-white,
+html:not(.dark) .bg-slate-800 .text-white,
+html:not(.dark) .bg-zinc-900 .text-white,
+html:not(.dark) .bg-neutral-900 .text-white,
+html:not(.dark) .bg-black .text-white,
+html:not(.dark) .bg-\[\#7C6328\] .text-white,
+html:not(.dark) .bg-red-600 .text-white,
+html:not(.dark) .bg-emerald-600 .text-white,
+html:not(.dark) .bg-blue-600 .text-white,
+html:not(.dark) .bg-indigo-600 .text-white,
+html:not(.dark) .bg-amber-600 .text-white,
+html.light .bg-gray-900.text-white,
+html.light .bg-slate-900.text-white,
+html.light .bg-slate-800.text-white,
+html.light .bg-zinc-900.text-white,
+html.light .bg-neutral-900.text-white,
+html.light .bg-black.text-white,
+html.light .bg-\[\#7C6328\].text-white,
+html.light .bg-red-600.text-white,
+html.light .bg-emerald-600.text-white,
+html.light .bg-blue-600.text-white,
+html.light .bg-indigo-600.text-white,
+html.light .bg-amber-600.text-white,
+html.light .bg-gray-900 .text-white,
+html.light .bg-slate-900 .text-white,
+html.light .bg-slate-800 .text-white,
+html.light .bg-zinc-900 .text-white,
+html.light .bg-neutral-900 .text-white,
+html.light .bg-black .text-white,
+html.light .bg-\[\#7C6328\] .text-white,
+html.light .bg-red-600 .text-white,
+html.light .bg-emerald-600 .text-white,
+html.light .bg-blue-600 .text-white,
+html.light .bg-indigo-600 .text-white,
+html.light .bg-amber-600 .text-white {
+  color: #FFFFFF !important;
+}
+
 /* ==========================================================================
    DIRECTIVE 3: PRINT MEDIA ISOLATION FOR FULL A4 SALARY STATEMENT
    ========================================================================== */
@@ -657,5 +709,17 @@ nextjs-portal,
   pointer-events: none !important;
 }
 
+@layer utilities {
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
 
+  .scrollbar-none {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
 
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
+  }
+}

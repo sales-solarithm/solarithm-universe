@@ -36,7 +36,8 @@ import {
   Layers,
   AppWindow,
   Compass,
-  Menu
+  Menu,
+  PhoneCall
 } from 'lucide-react';
 import { 
   COLLECTIONS, 
@@ -132,6 +133,10 @@ const CommerceModule = dynamic(() => import('@/src/components/CommerceModule'), 
   ssr: false,
   loading: () => <TabLoadingFallback />,
 });
+const ReachDashboard = dynamic(() => import('@/src/modules/reach/ReachDashboard'), {
+  ssr: false,
+  loading: () => <TabLoadingFallback />,
+});
 
 export default function DashboardPage() {
   const { theme, toggleTheme } = useTheme();
@@ -154,7 +159,7 @@ export default function DashboardPage() {
   } = useDataCache();
   const [activeTab, setActiveTab] = useState('Overview');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-  const [employeeTab, setEmployeeTab] = useState<'App Launcher' | 'Design Studio' | 'Commerce' | 'Performance & Payouts' | 'Engineering Guidelines'>('App Launcher');
+  const [employeeTab, setEmployeeTab] = useState<'App Launcher' | 'Design Studio' | 'Commerce' | 'Reach' | 'Performance & Payouts' | 'Engineering Guidelines'>('App Launcher');
   const [isEmployeeSidebarCollapsed, setIsEmployeeSidebarCollapsed] = useState(false);
   const [mobileEmployeeSidebarOpen, setMobileEmployeeSidebarOpen] = useState(false);
   const [commercialHubInitialSubTab, setCommercialHubInitialSubTab] = useState<string>('client-pricing');
@@ -279,9 +284,31 @@ export default function DashboardPage() {
       combined.includes('sales') ||
       combined.includes('commercial') ||
       combined.includes('business development') ||
+      combined.includes('marketing') ||
       combined.includes('presales')
     );
   }, [isExecutiveOwner, executiveProfile?.department, executiveProfile?.role, executiveProfile?.assignedRole, executiveProfile?.designation, executiveProfile?.title]);
+
+  const reachCurrentUser = useMemo(() => ({
+    email: executiveProfile?.email || '',
+    name: executiveProfile?.name || executiveProfile?.email || 'Solarithm User',
+    role: executiveProfile?.role || (portalMode === 'executive' ? 'owner' : 'employee'),
+    department: executiveProfile?.department,
+    designation: executiveProfile?.designation,
+    employeeId: executiveProfile?.employeeId || executiveProfile?.empId || executiveProfile?.id,
+    uid: executiveProfile?.uid ?? null,
+  }), [
+    executiveProfile?.email,
+    executiveProfile?.name,
+    executiveProfile?.role,
+    executiveProfile?.department,
+    executiveProfile?.designation,
+    executiveProfile?.employeeId,
+    executiveProfile?.empId,
+    executiveProfile?.id,
+    executiveProfile?.uid,
+    portalMode,
+  ]);
 
   useEffect(() => {
     if (authStatus !== 'authorized') return;
@@ -1215,6 +1242,7 @@ export default function DashboardPage() {
     { name: 'Projects', icon: FolderKanban },
     { name: 'Design Studio', icon: Layers },
     { name: 'Commerce', icon: Briefcase },
+    { name: 'Reach', icon: PhoneCall },
     { name: 'App Launcher', icon: Compass },
     { name: 'Commercial Hub', icon: Layers },
     { name: 'Workforce Hub', icon: Users },
@@ -1382,19 +1410,13 @@ export default function DashboardPage() {
       deptLower.includes('engineering') ||
       roleLower.includes('designer') ||
       desigLower.includes('designer');
+    const combinedSalesText = `${deptLower} ${roleLower} ${desigLower}`;
     const isSalesEmployee =
-      deptLower.includes('sales') ||
-      deptLower.includes('commercial') ||
-      deptLower.includes('business development') ||
-      deptLower.includes('presales') ||
-      roleLower.includes('sales') ||
-      roleLower.includes('commercial') ||
-      roleLower.includes('business development') ||
-      roleLower.includes('presales') ||
-      desigLower.includes('sales') ||
-      desigLower.includes('commercial') ||
-      desigLower.includes('business development') ||
-      desigLower.includes('presales');
+      combinedSalesText.includes('sales') ||
+      combinedSalesText.includes('commercial') ||
+      combinedSalesText.includes('business development') ||
+      combinedSalesText.includes('marketing') ||
+      combinedSalesText.includes('presales');
 
     const employeeNavItems = [
       { name: 'App Launcher' as const, icon: Compass, isComingSoon: false },
@@ -1402,7 +1424,10 @@ export default function DashboardPage() {
         ? [{ name: 'Design Studio' as const, icon: Layers, isComingSoon: false }]
         : []),
       ...(isSalesEmployee
-        ? [{ name: 'Commerce' as const, icon: Briefcase, isComingSoon: false }]
+        ? [
+            { name: 'Commerce' as const, icon: Briefcase, isComingSoon: false },
+            { name: 'Reach' as const, icon: PhoneCall, isComingSoon: false },
+          ]
         : []),
       { name: 'Performance & Payouts' as const, icon: Banknote, isComingSoon: true },
       { name: 'Engineering Guidelines' as const, icon: FileText, isComingSoon: true },
@@ -1667,6 +1692,10 @@ export default function DashboardPage() {
                     proposals={proposals || []}
                     pricingRules={pricingRules || []}
                   />
+                </TabErrorBoundary>
+              ) : employeeTab === 'Reach' && isSalesEmployee ? (
+                <TabErrorBoundary tabName="Reach" resetKey="Reach">
+                  <ReachDashboard currentUser={reachCurrentUser} universeUsers={users} />
                 </TabErrorBoundary>
               ) : (
                 <div className="flex flex-col items-center justify-center min-h-[460px] text-center p-8 bg-white dark:bg-[#1E1E1E] rounded-2xl border border-gray-200 dark:border-[#333333] shadow-sm max-w-xl mx-auto my-8">
@@ -2116,6 +2145,13 @@ export default function DashboardPage() {
                     proposals={proposals || []}
                     pricingRules={pricingRules || []}
                   />
+                </TabErrorBoundary>
+              )}
+
+              {/* Integrated Reach Sales Calling & Lead Operations Module */}
+              {(activeTab === 'Reach' || activeTab.toLowerCase() === 'reach') && (
+                <TabErrorBoundary tabName="Reach" resetKey="Reach">
+                  <ReachDashboard currentUser={reachCurrentUser} universeUsers={users} />
                 </TabErrorBoundary>
               )}
 

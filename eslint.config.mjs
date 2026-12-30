@@ -7,6 +7,8 @@ export default [
       "node_modules/**",
       "out/**",
       "build/**",
+      ".aistudio/**",
+      "public/assets/aistudio/**",
       "*.config.js",
       "*.config.mjs",
       "*.config.ts",
