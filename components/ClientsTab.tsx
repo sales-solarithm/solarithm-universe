@@ -53,6 +53,7 @@ import SearchableSelect from './SearchableSelect';
 import TableSkeleton from './TableSkeleton';
 import { useDebounce } from '@/src/hooks/useDebounce';
 import { withTimeout } from '@/src/lib/utils';
+import { useDataCache } from '@/src/components/DataCacheContext';
 import * as XLSX from 'xlsx';
 
 interface ClientsTabProps {
@@ -83,29 +84,28 @@ export default function ClientsTab({
   currentRole = 'admin',
   quickJumpSearch
 }: ClientsTabProps) {
+  const { clients: cachedClients, employees: cachedEmployees } = useDataCache();
   const [internalClients, setInternalClients] = useState<any[]>([]);
   const [internalUsers, setInternalUsers] = useState<any[]>([]);
 
   React.useEffect(() => {
-    if (externalClients === undefined) {
-      const unsub = onSnapshot(collection(db, COLLECTIONS.CLIENTS), (snap) => {
-        setInternalClients(snap.docs.map(d => ({ id: d.id, ...d.data() })));
-      });
-      return () => unsub();
-    }
-  }, [externalClients]);
+    if (externalClients !== undefined || cachedClients !== null) return;
+    const unsub = onSnapshot(collection(db, COLLECTIONS.CLIENTS), (snap) => {
+      setInternalClients(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+    }, () => {});
+    return () => unsub();
+  }, [externalClients, cachedClients]);
 
   React.useEffect(() => {
-    if (externalUsers === undefined) {
-      const unsub = onSnapshot(collection(db, COLLECTIONS.USERS), (snap) => {
-        setInternalUsers(snap.docs.map(d => ({ id: d.id, ...d.data() })));
-      });
-      return () => unsub();
-    }
-  }, [externalUsers]);
+    if (externalUsers !== undefined || cachedEmployees !== null) return;
+    const unsub = onSnapshot(collection(db, COLLECTIONS.USERS), (snap) => {
+      setInternalUsers(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+    }, () => {});
+    return () => unsub();
+  }, [externalUsers, cachedEmployees]);
 
-  const clients = externalClients !== undefined ? externalClients : internalClients;
-  const users = externalUsers !== undefined ? externalUsers : internalUsers;
+  const clients = externalClients !== undefined ? externalClients : (cachedClients !== null ? cachedClients : internalClients);
+  const users = externalUsers !== undefined ? externalUsers : (cachedEmployees !== null ? cachedEmployees : internalUsers);
 
   // Modal states
   const [isClientModalOpen, setIsClientModalOpen] = useState(false);

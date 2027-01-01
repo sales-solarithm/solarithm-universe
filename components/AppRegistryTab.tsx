@@ -223,23 +223,12 @@ export default function AppRegistryTab({
     departments: cachedDepartments 
   } = useDataCache();
 
-  // Primary state (normalized safely from cachedApps or localStorage)
+  // Primary state (normalized safely from cachedApps in RAM only)
   const [apps, setApps] = useState<AppDocument[]>(() => {
     if (Array.isArray(cachedApps) && cachedApps.length > 0) {
       return cachedApps.filter(Boolean).map((item) => normalizeAppDoc(item));
     }
-    try {
-      const local = localStorage.getItem('solarithm_registered_apps');
-      if (local) {
-        const parsed = JSON.parse(local);
-        if (Array.isArray(parsed)) {
-          return parsed.filter(Boolean).map((item) => normalizeAppDoc(item));
-        }
-      }
-      return [];
-    } catch {
-      return [];
-    }
+    return [];
   });
 
   const [loading, setLoading] = useState<boolean>(true);
@@ -356,28 +345,9 @@ export default function AppRegistryTab({
 
         setApps(loadedApps);
         setCachedApps(loadedApps);
-        try {
-          localStorage.setItem('solarithm_registered_apps', JSON.stringify(loadedApps));
-        } catch {
-          // Ignore localStorage errors
-        }
         setLoading(false);
       }, (error) => {
         console.warn('Firestore apps listener warning:', error);
-        // Fallback to localStorage
-        try {
-          const local = localStorage.getItem('solarithm_registered_apps');
-          if (local) {
-            const parsed = JSON.parse(local);
-            if (Array.isArray(parsed)) {
-              const normalized = parsed.filter(Boolean).map((item) => normalizeAppDoc(item));
-              setApps(normalized);
-              setCachedApps(normalized);
-            }
-          }
-        } catch {
-          // ignore
-        }
         setLoading(false);
       });
     } catch (err) {

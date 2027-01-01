@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   LayoutGrid,
   FileText,
@@ -787,17 +787,7 @@ export default function SalaryStudio({
     setTimeout(() => setToastMessage(null), 4000);
   };
 
-  const [customEmployees] = useState<EmployeeRecord[]>(() => {
-    if (typeof window === 'undefined') return [];
-    try {
-      const raw = localStorage.getItem(SALARY_STORAGE_KEYS.employees);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {}
-    return [];
-  });
+  const [customEmployees] = useState<EmployeeRecord[]>([]);
 
   // Zero-Value Preserving Employee Master (Mandate 2)
   const masterEmployees = useMemo<EmployeeRecord[]>(() => {
@@ -868,26 +858,10 @@ export default function SalaryStudio({
     return list;
   }, [customEmployees, externalUsers]);
 
-  const [incentives] = useState<IncentiveRecord[]>(() => {
-    if (typeof window === 'undefined') return [];
-    try {
-      const raw = localStorage.getItem(SALARY_STORAGE_KEYS.incentives);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {}
-    return [];
-  });
+  const [incentives] = useState<IncentiveRecord[]>([]);
 
-  const [history, setHistory] = useState<SalarySlipRecord[]>(() => {
-    if (typeof window === 'undefined') return [];
-    try {
-      const raw = localStorage.getItem(SALARY_STORAGE_KEYS.history);
-      if (raw) return JSON.parse(raw);
-    } catch {}
-    return [];
-  });
+  const [history, setHistory] = useState<SalarySlipRecord[]>([]);
+  const slipCounterRef = useRef<number>(0);
 
   const [payrollSettings, setPayrollSettings] = useState({
     slipPrefix: 'SOL-PAY',
@@ -895,34 +869,9 @@ export default function SalaryStudio({
     wmText: 'CONFIDENTIAL',
   });
 
-  const stripImagesForLocalCache = (records: SalarySlipRecord[]): SalarySlipRecord[] => {
-    return records.map((rec) => {
-      if (!rec.companySnapshot) return rec;
-      return {
-        ...rec,
-        companySnapshot: {
-          ...rec.companySnapshot,
-          logo: null,
-          sig: null,
-          stamp: null
-        }
-      };
-    });
-  };
-
-  const persistHistoryToLocalStorage = (records: SalarySlipRecord[]) => {
-    if (typeof window === 'undefined') return;
-    try {
-      localStorage.setItem(SALARY_STORAGE_KEYS.history, JSON.stringify(stripImagesForLocalCache(records)));
-    } catch (e) {
-      console.warn('[SalaryStudio] Unable to cache salary history to localStorage:', e);
-    }
-  };
-
   const saveHistory = (updated: SalarySlipRecord[]) => {
     setHistory(updated);
     if (typeof window !== 'undefined') {
-      persistHistoryToLocalStorage(updated);
       window.dispatchEvent(new CustomEvent('solarithm_salary_slips_updated', { detail: updated }));
     }
   };
@@ -936,7 +885,6 @@ export default function SalaryStudio({
       return tB - tA;
     });
     setHistory(list);
-    persistHistoryToLocalStorage(list);
   }, [externalSalaryHistory]);
 
   // PART 2: Live Salary History & Slips Listeners (only attached when standalone without externalSalaryHistory)
@@ -948,8 +896,8 @@ export default function SalaryStudio({
         .then((counterSnap) => {
           if (counterSnap.exists()) {
             const cData = counterSnap.data();
-            if (cData && typeof cData.salarySlipCounter === 'number' && typeof window !== 'undefined') {
-              localStorage.setItem(SALARY_STORAGE_KEYS.counter, String(cData.salarySlipCounter));
+            if (cData && typeof cData.salarySlipCounter === 'number') {
+              slipCounterRef.current = Math.max(slipCounterRef.current, cData.salarySlipCounter);
             }
           }
         })
@@ -985,7 +933,6 @@ export default function SalaryStudio({
           return tB - tA;
         });
         setHistory(list);
-        persistHistoryToLocalStorage(list);
       };
 
       try {
@@ -1059,167 +1006,51 @@ export default function SalaryStudio({
     };
   }, [externalSalaryHistory === undefined]);
 
-  const [selectedEmpId, setSelectedEmpId] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      const raw = localStorage.getItem(SALARY_STORAGE_KEYS.draft);
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw);
-          if (parsed.selectedEmpId) return parsed.selectedEmpId;
-        } catch {}
-      }
-    }
-    return masterEmployees[0]?.id || '';
-  });
+  const [selectedEmpId, setSelectedEmpId] = useState<string>(() => masterEmployees[0]?.id || '');
 
-  const [genMonth, setGenMonth] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      const raw = localStorage.getItem(SALARY_STORAGE_KEYS.draft);
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw);
-          if (parsed.genMonth) return parsed.genMonth;
-        } catch {}
-      }
-    }
-    return 'September';
-  });
+  const [genMonth, setGenMonth] = useState<string>('September');
   // Flexible Incentive Evaluation Month / Lookback Window (Task 2)
   const [incentiveEvalMonth, setIncentiveEvalMonth] = useState<string>('auto');
 
-  const [genFY, setGenFY] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      const raw = localStorage.getItem(SALARY_STORAGE_KEYS.draft);
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw);
-          if (parsed.genFY) return parsed.genFY;
-        } catch {}
-      }
-    }
-    return '2026-27';
+  const [genFY, setGenFY] = useState<string>('2026-27');
+
+  const [genPayDate, setGenPayDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+
+  const [attendance, setAttendance] = useState<AttendanceData>({
+    totalDays: 26,
+    presentDays: 26,
+    leaveDays: 0,
+    paidLeave: 0,
+    otHours: 0,
+    lopDays: 0
   });
 
-  const [genPayDate, setGenPayDate] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      const raw = localStorage.getItem(SALARY_STORAGE_KEYS.draft);
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw);
-          if (parsed.genPayDate) return parsed.genPayDate;
-        } catch {}
-      }
-    }
-    return new Date().toISOString().split('T')[0];
+  const [additionalEarnings, setAdditionalEarnings] = useState<AdditionalEarningsData>({
+    bonus: 0,
+    reimbursement: 0,
+    otherAllowance: 0
   });
 
-  const [attendance, setAttendance] = useState<AttendanceData>(() => {
-    if (typeof window !== 'undefined') {
-      const raw = localStorage.getItem(SALARY_STORAGE_KEYS.draft);
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw);
-          if (parsed.attendance) return parsed.attendance;
-        } catch {}
-      }
-    }
-    return {
-      totalDays: 26,
-      presentDays: 26,
-      leaveDays: 0,
-      paidLeave: 0,
-      otHours: 0,
-      lopDays: 0
-    };
+  const [deductions, setDeductions] = useState<DeductionsData>({
+    pf: 0,
+    esic: 0,
+    pt: 0,
+    tds: 0,
+    advance: 0,
+    other: 0
   });
 
-  const [additionalEarnings, setAdditionalEarnings] = useState<AdditionalEarningsData>(() => {
-    if (typeof window !== 'undefined') {
-      const raw = localStorage.getItem(SALARY_STORAGE_KEYS.draft);
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw);
-          if (parsed.additionalEarnings) return parsed.additionalEarnings;
-        } catch {}
-      }
-    }
-    return {
-      bonus: 0,
-      reimbursement: 0,
-      otherAllowance: 0
-    };
-  });
-
-  const [deductions, setDeductions] = useState<DeductionsData>(() => {
-    if (typeof window !== 'undefined') {
-      const raw = localStorage.getItem(SALARY_STORAGE_KEYS.draft);
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw);
-          if (parsed.deductions) {
-            return {
-              pf: parsed.deductions.pf ?? 0,
-              esic: parsed.deductions.esic ?? 0,
-              // Directive 3: Stop automatically deducting ₹200 PT. Default is 0.
-              pt: parsed.deductions.pt === 200 ? 0 : (parsed.deductions.pt ?? 0),
-              tds: parsed.deductions.tds ?? 0,
-              advance: parsed.deductions.advance ?? 0,
-              other: parsed.deductions.other ?? 0
-            };
-          }
-        } catch {}
-      }
-    }
-    return {
-      pf: 0,
-      esic: 0,
-      pt: 0,
-      tds: 0,
-      advance: 0,
-      other: 0
-    };
-  });
-
-  const [paymentDetails, setPaymentDetails] = useState<{ paymentMode: string; transactionId: string; paymentDate: string }>(() => {
-    if (typeof window !== 'undefined') {
-      const raw = localStorage.getItem(SALARY_STORAGE_KEYS.draft);
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw);
-          if (parsed.paymentDetails) return parsed.paymentDetails;
-        } catch {}
-      }
-    }
-    return {
-      paymentMode: 'Bank Transfer',
-      transactionId: `TXN-${genFY.slice(0, 4)}-${genMonth.slice(0, 3).toUpperCase()}-001`,
-      paymentDate: genPayDate || formatSafeDate(new Date(), 'input')
-    };
-  });
+  const [paymentDetails, setPaymentDetails] = useState<{ paymentMode: string; transactionId: string; paymentDate: string }>(() => ({
+    paymentMode: 'Bank Transfer',
+    transactionId: `TXN-2026-SEP-001`,
+    paymentDate: formatSafeDate(new Date(), 'input')
+  }));
 
   const isPaymentDetailsComplete = Boolean(
     paymentDetails.paymentMode.trim() &&
     paymentDetails.transactionId.trim() &&
     paymentDetails.paymentDate.trim()
   );
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const timer = setTimeout(() => {
-      const draft = {
-        selectedEmpId,
-        genMonth,
-        genFY,
-        genPayDate,
-        attendance,
-        additionalEarnings,
-        deductions,
-        paymentDetails
-      };
-      localStorage.setItem(SALARY_STORAGE_KEYS.draft, JSON.stringify(draft));
-    }, 400);
-    return () => clearTimeout(timer);
-  }, [selectedEmpId, genMonth, genFY, genPayDate, attendance, additionalEarnings, deductions, paymentDetails]);
 
   const currentEmployee = useMemo<EmployeeRecord | null>(() => {
     return (
@@ -1679,13 +1510,8 @@ export default function SalaryStudio({
   const generateSlipNumber = (explicitCounter?: number) => {
     let ctr = explicitCounter;
     if (typeof ctr !== 'number') {
-      if (typeof window !== 'undefined') {
-        const raw = localStorage.getItem(SALARY_STORAGE_KEYS.counter);
-        ctr = (raw ? parseInt(raw, 10) : 0) + 1;
-        localStorage.setItem(SALARY_STORAGE_KEYS.counter, String(ctr));
-      } else {
-        ctr = 1;
-      }
+      slipCounterRef.current += 1;
+      ctr = slipCounterRef.current;
     }
     const year = new Date().getFullYear();
     const seq = String(ctr).padStart(4, '0');
@@ -1889,7 +1715,7 @@ export default function SalaryStudio({
       showToast(`Updated existing salary slip ${existingSlipNo}`, 'info');
     } else {
       // Synchronize numbering sequence counter to Firestore (/metadata/counters)
-      let nextCounter = 1;
+      let nextCounter = slipCounterRef.current + 1;
       if (db) {
         try {
           const counterDocRef = doc(db, 'metadata', 'counters');
@@ -1898,28 +1724,15 @@ export default function SalaryStudio({
             const rawVal = counterSnap.data()?.salarySlipCounter;
             if (typeof rawVal === 'number' && !isNaN(rawVal)) {
               nextCounter = rawVal + 1;
-            } else {
-              const localRaw = typeof window !== 'undefined' ? localStorage.getItem(SALARY_STORAGE_KEYS.counter) : null;
-              nextCounter = (localRaw ? parseInt(localRaw, 10) : 0) + 1;
             }
-          } else {
-            const localRaw = typeof window !== 'undefined' ? localStorage.getItem(SALARY_STORAGE_KEYS.counter) : null;
-            nextCounter = (localRaw ? parseInt(localRaw, 10) : 0) + 1;
           }
           await setDoc(counterDocRef, { salarySlipCounter: nextCounter }, { merge: true });
         } catch (ctrErr) {
           console.warn('[SalaryStudio] Counter synchronization notice:', ctrErr);
-          const localRaw = typeof window !== 'undefined' ? localStorage.getItem(SALARY_STORAGE_KEYS.counter) : null;
-          nextCounter = (localRaw ? parseInt(localRaw, 10) : 0) + 1;
         }
-      } else if (typeof window !== 'undefined') {
-        const localRaw = localStorage.getItem(SALARY_STORAGE_KEYS.counter);
-        nextCounter = (localRaw ? parseInt(localRaw, 10) : 0) + 1;
       }
 
-      if (typeof window !== 'undefined') {
-        localStorage.setItem(SALARY_STORAGE_KEYS.counter, String(nextCounter));
-      }
+      slipCounterRef.current = nextCounter;
 
       const generatedSlipNo = generateSlipNumber(nextCounter);
       finalizedRecord = buildSalarySlipRecord(generatedSlipNo);

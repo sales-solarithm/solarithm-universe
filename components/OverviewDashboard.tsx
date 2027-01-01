@@ -12,10 +12,7 @@ import {
   PieChart,
   Clock,
   LineChart,
-  Trophy,
-  Award,
-  Star,
-  Crown,
+  Zap,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -30,8 +27,6 @@ import {
   parseSafeDate,
   getProjectDate,
   formatCurrency,
-  toTitleCase,
-  formatIndianName,
   safeNumber,
   createInvoiceProjectIndex,
   findMatchingInvoicesIndexed,
@@ -71,9 +66,13 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
   theme,
   onNavigateToApprovals,
   renderTimeFilterControls,
-  getEmployeeName,
 }: OverviewDashboardProps) {
-  const [expensePeriod, setExpensePeriod] = useState<'monthly' | 'quarterly' | 'yearly' | 'all'>('monthly');
+  type MetricPeriod = 'monthly' | 'quarterly' | 'yearly' | 'all';
+  const [expensePeriod, setExpensePeriod] = useState<MetricPeriod>('monthly');
+  const [projectsPeriod, setProjectsPeriod] = useState<MetricPeriod>('monthly');
+  const [capacityPeriod, setCapacityPeriod] = useState<MetricPeriod>('monthly');
+  const [netProfitPeriod, setNetProfitPeriod] = useState<MetricPeriod>('monthly');
+  const [avgCostPeriod, setAvgCostPeriod] = useState<MetricPeriod>('monthly');
 
   // Filter out cancelled invoices once for accurate status & financial reconciliation
   const activeInvoices = useMemo(() => {
@@ -536,24 +535,160 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
     return monthNames[strictlyActiveMonth] || 'Active Month';
   }, [strictlyActiveMonth]);
 
-  // Strictly compute expenses for the active month (project commissions + operational expenses + base payroll)
-  const strictlyActiveMonthExpenses = useMemo(() => {
+  const activeQuarter = Math.floor(strictlyActiveMonth / 3);
+  const activeQuarterNum = activeQuarter + 1;
+
+  const getPeriodLabel = useCallback(
+    (period: MetricPeriod, suffix?: string): string => {
+      const base =
+        period === 'monthly'
+          ? strictlyActiveMonthName
+          : period === 'quarterly'
+          ? `Q${activeQuarterNum}`
+          : period === 'yearly'
+          ? `${strictlyActiveYear}`
+          : 'All-Time';
+      return suffix ? `${base} ${suffix}` : base;
+    },
+    [strictlyActiveMonthName, activeQuarterNum, strictlyActiveYear]
+  );
+
+  // Unified Period Aggregates for M | Q | Y | All toggles so Revenue, Expenses, Net Profit,
+  // Project Count, Avg Cost / Project, and Capacity Designed (kWp) are 100% consistent.
+  const periodAggregates = useMemo(() => {
+    type Bucket = {
+      revenue: number;
+      expenses: number;
+      projectCount: number;
+      projectRevenue: number;
+      capacityKwp: number;
+    };
+    const makeBucket = (): Bucket => ({
+      revenue: 0,
+      expenses: 0,
+      projectCount: 0,
+      projectRevenue: 0,
+      capacityKwp: 0,
+    });
+    const buckets: Record<MetricPeriod, Bucket> = {
+      monthly: makeBucket(),
+      quarterly: makeBucket(),
+      yearly: makeBucket(),
+      all: makeBucket(),
+    };
+
     const now = new Date();
     const fallbackYear = now.getFullYear();
     const fallbackMonth = now.getMonth();
 
-    let monthCommissions = 0;
-    (financialProjects || []).forEach((proj: any) => {
-      const d = parseSafeDate(getProjectDate(proj));
-      if (!d) return;
-      if (d.getFullYear() === strictlyActiveYear && d.getMonth() === strictlyActiveMonth) {
-        const desComm = safeNumber(proj.designerCommission);
-        const salesComm = safeNumber(proj.salesCommission);
-        monthCommissions += safeNumber(proj.totalCommissionExpense ?? (desComm + salesComm));
+    const addToMatchingBuckets = (
+      year: number,
+      month: number,
+      fn: (b: Bucket) => void
+    ) => {
+      fn(buckets.all);
+      if (year === strictlyActiveYear) {
+        fn(buckets.yearly);
+        if (Math.floor(month / 3) === activeQuarter) {
+          fn(buckets.quarterly);
+        }
+        if (month === strictlyActiveMonth) {
+          fn(buckets.monthly);
+        }
       }
+    };
+
+    const extractCapacityKwp = (proj: any): number => {
+      const rawCap = proj.plantCapacity ?? proj.systemCapacity ?? proj.capacity ?? 0;
+      const rawStr = String(rawCap).trim();
+      const parsedNum =
+        typeof rawCap === 'number'
+          ? rawCap
+          : parseFloat(rawStr.replace(/[^\d.-]/g, ''));
+      if (!Number.isFinite(parsedNum) || parsedNum <= 0) return 0;
+
+      const unitRaw = String(proj.capacityUnit || '').trim().toUpperCase();
+      const strUpper = rawStr.toUpperCase();
+      if (unitRaw === 'MW' || unitRaw === 'MWP' || (!unitRaw && strUpper.includes('MW'))) {
+        return parsedNum * 1000;
+      }
+      if (unitRaw === 'W' || unitRaw === 'WP' || (!unitRaw && /\bWP?\b/.test(strUpper) && !strUpper.includes('KW'))) {
+        return parsedNum / 1000;
+      }
+      return parsedNum;
+    };
+
+    // 1. Projects: projectCount, projectRevenue, capacityKwp, project commissions, and uninvoiced pipeline revenue
+    (financialProjects || []).forEach((proj: any) => {
+      const d = getProjectDate(proj);
+      const pYear = d ? d.getFullYear() : fallbackYear;
+      const pMonth = d ? d.getMonth() : fallbackMonth;
+      const cost = safeNumber(proj.calculatedCost ?? proj.cost ?? proj.amount ?? proj.totalCost);
+      const desComm = safeNumber(proj.designerCommission);
+      const salesComm = safeNumber(proj.salesCommission);
+      const totalCommExp = safeNumber(proj.totalCommissionExpense ?? (desComm + salesComm));
+      const capKwp = extractCapacityKwp(proj);
+      const isUninvoiced = findMatchingInvoicesIndexed(proj, invoiceIndex).length === 0;
+
+      addToMatchingBuckets(pYear, pMonth, (b) => {
+        b.projectCount += 1;
+        b.projectRevenue += cost;
+        b.capacityKwp += capKwp;
+        b.expenses += totalCommExp;
+        if (isUninvoiced) {
+          b.revenue += cost;
+        }
+      });
     });
 
-    let monthOpExpenses = 0;
+    // 2. Non-cancelled Invoices: pre-tax subtotal revenue
+    (invoices || []).forEach((inv: any) => {
+      if (!inv) return;
+      const status = String(inv.status || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+      if (status === 'cancelled' || status === 'canceled') return;
+
+      const payable = safeNumber(inv.totals?.payable ?? inv.payable ?? inv.total);
+      const rawGst =
+        safeNumber(inv.totals?.totalGST ?? inv.totals?.gst ?? inv.totals?.tax ?? 0) ||
+        safeNumber(inv.totals?.cgst ?? 0) +
+          safeNumber(inv.totals?.sgst ?? 0) +
+          safeNumber(inv.totals?.igst ?? 0);
+      const rawSubtotal =
+        inv.totals?.subtotal ??
+        inv.subtotal ??
+        inv.subTotal ??
+        inv.taxableValue ??
+        inv.totals?.taxable;
+      const subtotal =
+        rawSubtotal !== undefined && rawSubtotal !== null && safeNumber(rawSubtotal) > 0
+          ? safeNumber(rawSubtotal)
+          : rawGst > 0 && payable > rawGst
+          ? payable - rawGst
+          : payable;
+
+      const d = parseSafeDate(inv.invDate || inv.date || inv.createdAt);
+      const invYear = d ? d.getFullYear() : fallbackYear;
+      const invMonth = d ? d.getMonth() : fallbackMonth;
+      addToMatchingBuckets(invYear, invMonth, (b) => {
+        b.revenue += subtotal;
+      });
+    });
+
+    // 3. Direct Operational Incomes (without linkedInvoiceId / invoiceId)
+    (operationalIncomes || []).forEach((inc: any) => {
+      if (!inc || inc.linkedInvoiceId || inc.invoiceId) return;
+      const amount = Number(inc.amount) || Number(inc.total) || Number(inc.value) || 0;
+      if (amount <= 0) return;
+
+      const d = parseSafeDate(inc.date || inc.incomeDate || inc.createdAt || inc.timestamp);
+      const incYear = d ? d.getFullYear() : fallbackYear;
+      const incMonth = d ? d.getMonth() : fallbackMonth;
+      addToMatchingBuckets(incYear, incMonth, (b) => {
+        b.revenue += amount;
+      });
+    });
+
+    // 4. Non-Commission Operational Expenses
     (operationalExpenses || []).forEach((exp: any) => {
       const cat = String(exp.category || exp.tag || exp.type || exp.expenseCategory || '').toLowerCase();
       const desc = String(exp.title || exp.name || exp.description || exp.notes || exp.remark || exp.note || '').toLowerCase();
@@ -569,19 +704,18 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
         desc.includes('sales commission');
 
       if (isCommissionOrPayout) return;
-
       const amount = safeNumber(exp.amount ?? exp.total ?? exp.value ?? exp.cost ?? 0);
       if (amount <= 0) return;
 
       const d = parseSafeDate(exp.date || exp.expenseDate || exp.createdAt || exp.timestamp);
       const expYear = d ? d.getFullYear() : fallbackYear;
       const expMonth = d ? d.getMonth() : fallbackMonth;
-      if (expYear === strictlyActiveYear && expMonth === strictlyActiveMonth) {
-        monthOpExpenses += amount;
-      }
+      addToMatchingBuckets(expYear, expMonth, (b) => {
+        b.expenses += amount;
+      });
     });
 
-    let monthPayroll = 0;
+    // 5. Non-Commission Payroll Overheads
     (salaryHistory || []).forEach((rec: any) => {
       const basic = safeNumber(rec.basicPay ?? rec.earnings?.basic ?? rec.baseSalary ?? rec.basicSalary);
       const allowances =
@@ -630,39 +764,70 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
         }
       }
 
-      if (rYear === strictlyActiveYear && rMonth === strictlyActiveMonth) {
-        monthPayroll += nonCommPayroll;
-      }
+      addToMatchingBuckets(rYear, rMonth, (b) => {
+        b.expenses += nonCommPayroll;
+      });
     });
 
-    return monthCommissions + monthOpExpenses + monthPayroll;
-  }, [financialProjects, operationalExpenses, salaryHistory, strictlyActiveYear, strictlyActiveMonth]);
+    const finalize = (b: Bucket) => ({
+      revenue: Math.round(b.revenue),
+      expenses: Math.round(b.expenses),
+      netProfit: Math.round(b.revenue - b.expenses),
+      projectCount: b.projectCount,
+      projectRevenue: b.projectRevenue,
+      avgCostPerProject: b.projectCount > 0 ? b.projectRevenue / b.projectCount : 0,
+      capacityKwp: b.capacityKwp,
+      capacityMwp: b.capacityKwp / 1000,
+    });
 
-  const currentExpenseValue = useMemo(() => {
-    switch (expensePeriod) {
-      case 'monthly':
-        return {
-          value: strictlyActiveMonthExpenses,
-          label: `${strictlyActiveMonthName} Expenses`,
-        };
-      case 'quarterly':
-        return {
-          value: financialMetrics.quarterlyExpenses > 0 ? financialMetrics.quarterlyExpenses : financialMetrics.periodExpenses,
-          label: `Q${currentQuarterNum} Expenses`,
-        };
-      case 'yearly':
-        return {
-          value: financialMetrics.yearlyExpenses,
-          label: `${selectedYear !== 'all' ? selectedYear : currentYearNum} Expenses`,
-        };
-      case 'all':
-      default:
-        return {
-          value: financialMetrics.totalExpensesAllTime,
-          label: 'All-Time Expenses',
-        };
-    }
-  }, [expensePeriod, strictlyActiveMonthExpenses, strictlyActiveMonthName, financialMetrics, currentQuarterNum, selectedYear, currentYearNum]);
+    return {
+      monthly: finalize(buckets.monthly),
+      quarterly: finalize(buckets.quarterly),
+      yearly: finalize(buckets.yearly),
+      all: finalize(buckets.all),
+    };
+  }, [
+    financialProjects,
+    invoices,
+    invoiceIndex,
+    operationalIncomes,
+    operationalExpenses,
+    salaryHistory,
+    strictlyActiveYear,
+    strictlyActiveMonth,
+    activeQuarter,
+  ]);
+
+  const currentExpenseValue = useMemo(() => ({
+    value: periodAggregates[expensePeriod].expenses,
+    label: getPeriodLabel(expensePeriod, 'Expenses'),
+  }), [periodAggregates, expensePeriod, getPeriodLabel]);
+
+  const renderPeriodToggleBar = (
+    activePeriod: MetricPeriod,
+    onSelect: (p: MetricPeriod) => void,
+    rightLabel: string
+  ) => (
+    <div className="mt-2 flex items-center space-x-1 border-t border-gray-100 dark:border-[#2A2A2A] pt-2">
+      {(['monthly', 'quarterly', 'yearly', 'all'] as const).map((period) => (
+        <button
+          key={period}
+          type="button"
+          onClick={() => onSelect(period)}
+          className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors uppercase cursor-pointer ${
+            activePeriod === period
+              ? 'bg-[#D4AF37] text-black font-bold'
+              : 'bg-gray-100 dark:bg-[#121212] text-gray-600 dark:text-gray-400 hover:text-black dark:hover:text-white'
+          }`}
+        >
+          {period === 'monthly' ? 'M' : period === 'quarterly' ? 'Q' : period === 'yearly' ? 'Y' : 'All'}
+        </button>
+      ))}
+      <span className="text-[10px] text-gray-500 ml-auto truncate pl-1 font-medium">
+        {rightLabel}
+      </span>
+    </div>
+  );
 
   const invoiceMetrics = useMemo(() => {
     const periodInvoices = invoices.filter((inv) => {
@@ -818,166 +983,6 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
     }));
   }, [financialProjects, operationalExpenses, operationalIncomes, selectedYear]);
 
-  // Performance Rankings Engine: Last Month (Preceding Cycle N-1) vs All-Time
-  const performanceRankings = useMemo(() => {
-    const now = new Date();
-    const prevCycleDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    const lastCycleYear = prevCycleDate.getFullYear();
-    const lastCycleMonthIndex = prevCycleDate.getMonth();
-    const monthShortNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const lastCycleMonthName = monthShortNames[lastCycleMonthIndex];
-
-    const lastMonthClientMap: Record<string, { name: string; revenue: number; projectCount: number }> = {};
-    const allTimeClientMap: Record<string, { name: string; revenue: number; projectCount: number }> = {};
-
-    financialProjects.forEach((p) => {
-      const d = getProjectDate(p);
-      const projYear = d ? d.getFullYear() : now.getFullYear();
-      const projMonth = d ? d.getMonth() : 0;
-      const cost = safeNumber(p.calculatedCost ?? p.cost ?? p.amount);
-      const clientName = p.clientName || p.matchedClient?.companyName || 'Unknown Client';
-
-      if (!allTimeClientMap[clientName]) {
-        allTimeClientMap[clientName] = { name: clientName, revenue: 0, projectCount: 0 };
-      }
-      allTimeClientMap[clientName].revenue += cost;
-      allTimeClientMap[clientName].projectCount += 1;
-
-      if (projYear === lastCycleYear && projMonth === lastCycleMonthIndex) {
-        if (!lastMonthClientMap[clientName]) {
-          lastMonthClientMap[clientName] = { name: clientName, revenue: 0, projectCount: 0 };
-        }
-        lastMonthClientMap[clientName].revenue += cost;
-        lastMonthClientMap[clientName].projectCount += 1;
-      }
-    });
-
-    let lastMonthTopClient = { name: 'None', revenue: 0, projectCount: 0 };
-    Object.values(lastMonthClientMap).forEach((item) => {
-      if (item.revenue > lastMonthTopClient.revenue || (lastMonthTopClient.name === 'None' && item.projectCount > 0)) {
-        lastMonthTopClient = item;
-      }
-    });
-
-    let allTimeStarClient = { name: 'None', revenue: 0, projectCount: 0 };
-    Object.values(allTimeClientMap).forEach((item) => {
-      if (item.revenue > allTimeStarClient.revenue || (allTimeStarClient.name === 'None' && item.projectCount > 0)) {
-        allTimeStarClient = item;
-      }
-    });
-
-    const lastMonthPerformerMap: Record<
-      string,
-      { name: string; email: string; role: string; totalEarned: number; projectCount: number }
-    > = {};
-    const allTimePerformerMap: Record<
-      string,
-      { name: string; email: string; role: string; totalEarned: number; projectCount: number }
-    > = {};
-
-    const recordPerformerCommission = (
-      email: string | undefined | null,
-      amount: number,
-      isLastMonth: boolean,
-      role: string
-    ) => {
-      if (!email || amount <= 0) return;
-      const cleanEmail = email.trim().toLowerCase();
-      const empName = formatIndianName(getEmployeeName(email));
-
-      if (!allTimePerformerMap[cleanEmail]) {
-        allTimePerformerMap[cleanEmail] = {
-          name: empName,
-          email: cleanEmail,
-          role,
-          totalEarned: 0,
-          projectCount: 0,
-        };
-      }
-      allTimePerformerMap[cleanEmail].totalEarned += amount;
-      allTimePerformerMap[cleanEmail].projectCount += 1;
-
-      if (isLastMonth) {
-        if (!lastMonthPerformerMap[cleanEmail]) {
-          lastMonthPerformerMap[cleanEmail] = {
-            name: empName,
-            email: cleanEmail,
-            role,
-            totalEarned: 0,
-            projectCount: 0,
-          };
-        }
-        lastMonthPerformerMap[cleanEmail].totalEarned += amount;
-        lastMonthPerformerMap[cleanEmail].projectCount += 1;
-      }
-    };
-
-    financialProjects.forEach((p) => {
-      const d = getProjectDate(p);
-      const projYear = d ? d.getFullYear() : now.getFullYear();
-      const projMonth = d ? d.getMonth() : now.getMonth();
-      const isLastMonth = projYear === lastCycleYear && projMonth === lastCycleMonthIndex;
-
-      const desComm = safeNumber(p.designerCommission);
-      const salesComm = safeNumber(p.salesCommission);
-      const designerEmail = p.designerEmail;
-      const salesPersonEmail = p.salesPersonEmail || p.matchedClient?.salesPersonEmail;
-
-      if (designerEmail && desComm > 0) {
-        recordPerformerCommission(designerEmail, desComm, isLastMonth, 'Designer');
-      }
-      if (salesPersonEmail && salesComm > 0) {
-        recordPerformerCommission(salesPersonEmail, salesComm, isLastMonth, 'Sales');
-      }
-    });
-
-    if (salaryHistory.length > 0) {
-      salaryHistory.forEach((rec: any) => {
-        const empEmail = rec.employeeEmail || rec.email || rec.employeeId;
-        const comm = safeNumber(rec.incentive ?? rec.commission);
-        if (empEmail && comm > 0) {
-          let recYear = now.getFullYear();
-          let recMonth = now.getMonth();
-          const d = parseSafeDate(rec.createdAt || rec.date || rec.generatedAt);
-          if (d) {
-            recYear = d.getFullYear();
-            recMonth = d.getMonth();
-          }
-          if (rec.year) recYear = Number(rec.year);
-          if (rec.month !== undefined) {
-            if (typeof rec.month === 'number') recMonth = rec.month;
-            else if (typeof rec.month === 'string') {
-              const parsedM = parseInt(rec.month, 10);
-              if (!isNaN(parsedM)) recMonth = parsedM;
-              else {
-                const monthNames = [
-                  'january', 'february', 'march', 'april', 'may', 'june',
-                  'july', 'august', 'september', 'october', 'november', 'december',
-                ];
-                const idx = monthNames.indexOf(rec.month.toLowerCase().trim());
-                if (idx !== -1) recMonth = idx;
-              }
-            }
-          }
-          const isLastMonth = recYear === lastCycleYear && recMonth === lastCycleMonthIndex;
-          recordPerformerCommission(empEmail, comm, isLastMonth, rec.role || 'Consultant');
-        }
-      });
-    }
-
-    const rankedLastMonthPerformers = Object.values(lastMonthPerformerMap).sort((a, b) => b.totalEarned - a.totalEarned);
-    const rankedAllTimePerformers = Object.values(allTimePerformerMap).sort((a, b) => b.totalEarned - a.totalEarned);
-
-    return {
-      lastCycleMonthName,
-      lastCycleYear,
-      lastMonthTopClient,
-      allTimeStarClient,
-      lastMonthTopPerformer: rankedLastMonthPerformers[0] || null,
-      allTimeTopPerformer: rankedAllTimePerformers[0] || null,
-    };
-  }, [financialProjects, salaryHistory, getEmployeeName]);
-
   return (
     <div className="w-full space-y-8">
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
@@ -992,33 +997,69 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
 
       {/* Enterprise Financial KPI Cards Grid (UIX-01 Light/Dark Contrast Enforced) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 gap-4">
-        {/* 1. Projects & Clients */}
+        {/* 1. Total Projects with M | Q | Y | All Toggle */}
         <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-xl p-4 transition-all shadow-sm">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
-              Projects
+              Total Projects
             </span>
             <div className="p-2 rounded-lg bg-gray-100 dark:bg-[#121212] text-[#D4AF37]">
               <FolderKanban className="w-4 h-4" />
             </div>
           </div>
           <div className="mt-2">
-            <div className="flex items-baseline space-x-2">
-              <span className="text-2xl font-bold text-gray-900 dark:text-white">
-                {financialMetrics.totalProjectsCount}
+            <div className="flex items-baseline justify-between gap-2">
+              <div className="flex items-baseline space-x-2">
+                <span className="text-2xl font-bold text-gray-900 dark:text-white tabular-nums">
+                  {periodAggregates[projectsPeriod].projectCount}
+                </span>
+                <span className="text-xs text-gray-500 dark:text-gray-400">Projects</span>
+              </div>
+              <span className="text-[10px] text-gray-500 dark:text-gray-400 tabular-nums">
+                {financialMetrics.totalApprovedClients} Clients
               </span>
-              <span className="text-xs text-gray-500 dark:text-gray-400">Projects</span>
             </div>
-            <div className="mt-2 text-xs text-gray-500 dark:text-gray-400 flex items-center justify-between border-t border-gray-100 dark:border-[#2A2A2A] pt-2">
-              <span>Approved Clients:</span>
-              <span className="font-semibold text-gray-800 dark:text-gray-200">
-                {financialMetrics.totalApprovedClients}
-              </span>
-            </div>
+            {renderPeriodToggleBar(
+              projectsPeriod,
+              setProjectsPeriod,
+              getPeriodLabel(projectsPeriod, 'Projects')
+            )}
           </div>
         </div>
 
-        {/* 2. Monthly / Selected Period Revenue */}
+        {/* 2. Total Capacity Designed (kWp / MWp) with M | Q | Y | All Toggle */}
+        <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-xl p-4 transition-all shadow-sm">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+              Total Capacity Designed
+            </span>
+            <div className="p-2 rounded-lg bg-[#D4AF37]/10 text-[#D4AF37]">
+              <Zap className="w-4 h-4" />
+            </div>
+          </div>
+          <div className="mt-2">
+            <div className="flex items-baseline justify-between gap-2">
+              <div className="flex items-baseline space-x-1.5 min-w-0">
+                <span className="text-2xl font-bold text-gray-900 dark:text-white tabular-nums truncate">
+                  {periodAggregates[capacityPeriod].capacityKwp.toLocaleString('en-IN', {
+                    maximumFractionDigits: 1,
+                  })}
+                </span>
+                <span className="text-xs font-semibold text-[#D4AF37] shrink-0">kWp</span>
+              </div>
+              <span className="text-[10px] font-medium text-gray-500 dark:text-gray-400 tabular-nums shrink-0">
+                {periodAggregates[capacityPeriod].capacityMwp.toFixed(2)} MWp
+              </span>
+            </div>
+            {renderPeriodToggleBar(
+              capacityPeriod,
+              setCapacityPeriod,
+              getPeriodLabel(capacityPeriod, 'Capacity')
+            )}
+          </div>
+        </div>
+
+        {/* 3. Monthly / Selected Period Revenue */}
         <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-xl p-4 transition-all shadow-sm">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
@@ -1041,7 +1082,7 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
           </div>
         </div>
 
-        {/* 3. Yearly Revenue */}
+        {/* 4. Yearly Revenue */}
         <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-xl p-4 transition-all shadow-sm">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
@@ -1066,7 +1107,7 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
           </div>
         </div>
 
-        {/* 4. Total Expenses with Toggle (Strictly Active Month calculation for M) */}
+        {/* 5. Total Expenses with M | Q | Y | All Toggle */}
         <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-xl p-4 transition-all shadow-sm">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
@@ -1080,71 +1121,64 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
             <div className="text-2xl font-bold text-rose-600 dark:text-rose-400 tabular-nums">
               {formatCurrency(currentExpenseValue.value)}
             </div>
-            <div className="mt-2 flex items-center space-x-1 border-t border-gray-100 dark:border-[#2A2A2A] pt-2">
-              {(['monthly', 'quarterly', 'yearly', 'all'] as const).map((period) => (
-                <button
-                  key={period}
-                  onClick={() => setExpensePeriod(period)}
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors uppercase cursor-pointer ${
-                    expensePeriod === period
-                      ? 'bg-[#D4AF37] text-black font-bold'
-                      : 'bg-gray-100 dark:bg-[#121212] text-gray-600 dark:text-gray-400 hover:text-black dark:hover:text-white'
-                  }`}
-                >
-                  {period === 'monthly' ? 'M' : period === 'quarterly' ? 'Q' : period === 'yearly' ? 'Y' : 'All'}
-                </button>
-              ))}
-              <span className="text-[10px] text-gray-500 ml-auto truncate pl-1 font-medium">
-                {currentExpenseValue.label}
-              </span>
-            </div>
+            {renderPeriodToggleBar(
+              expensePeriod,
+              setExpensePeriod,
+              currentExpenseValue.label
+            )}
           </div>
         </div>
 
-        {/* 5. Net Profit / Loss */}
-        <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-xl p-4 transition-all shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
-              {selectedMonth !== 'all'
-                ? `Net Profit (${selectedMonthShortName})`
-                : selectedYear !== 'all'
-                  ? `Net Profit (${selectedYear} YTD)`
-                  : 'Net Profit (All-Time)'}
-            </span>
-            <div
-              className={`p-2 rounded-lg ${
-                financialMetrics.netProfitPeriod >= 0
-                  ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                  : 'bg-rose-500/10 text-rose-600 dark:text-rose-400'
-              }`}
-            >
-              <Scale className="w-4 h-4" />
+        {/* 6. Net Profit / Loss with M | Q | Y | All Toggle */}
+        {(() => {
+          const activeNetProfit = periodAggregates[netProfitPeriod].netProfit;
+          const isPositive = activeNetProfit >= 0;
+          return (
+            <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-xl p-4 transition-all shadow-sm">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                  Net Profit
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider ${
+                      isPositive
+                        ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
+                        : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
+                    }`}
+                  >
+                    {isPositive ? 'Profit' : 'Loss'}
+                  </span>
+                  <div
+                    className={`p-2 rounded-lg ${
+                      isPositive
+                        ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                        : 'bg-rose-500/10 text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    <Scale className="w-4 h-4" />
+                  </div>
+                </div>
+              </div>
+              <div className="mt-2">
+                <div
+                  className={`text-2xl font-bold tabular-nums ${
+                    isPositive
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-rose-600 dark:text-rose-400'
+                  }`}
+                >
+                  {formatCurrency(activeNetProfit)}
+                </div>
+                {renderPeriodToggleBar(
+                  netProfitPeriod,
+                  setNetProfitPeriod,
+                  getPeriodLabel(netProfitPeriod, 'Net')
+                )}
+              </div>
             </div>
-          </div>
-          <div className="mt-2">
-            <div
-              className={`text-2xl font-bold tabular-nums ${
-                financialMetrics.netProfitPeriod >= 0
-                  ? 'text-emerald-600 dark:text-emerald-400'
-                  : 'text-rose-600 dark:text-rose-400'
-              }`}
-            >
-              {formatCurrency(financialMetrics.netProfitPeriod)}
-            </div>
-            <div className="mt-2 text-xs text-gray-500 dark:text-gray-400 flex items-center justify-between border-t border-gray-100 dark:border-[#2A2A2A] pt-2">
-              <span>Status:</span>
-              <span
-                className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
-                  financialMetrics.netProfitPeriod >= 0
-                    ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
-                    : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
-                }`}
-              >
-                {financialMetrics.netProfitPeriod >= 0 ? 'Profitable' : 'Net Loss'}
-              </span>
-            </div>
-          </div>
-        </div>
+          );
+        })()}
 
         {/* 6. Pending Approvals KPI Card */}
         <div
@@ -1228,7 +1262,7 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
           </div>
         </div>
 
-        {/* 7. Avg Cost per Project */}
+        {/* 7. Avg Cost per Project with M | Q | Y | All Toggle */}
         <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-xl p-4 transition-all shadow-sm">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
@@ -1239,15 +1273,19 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
             </div>
           </div>
           <div className="mt-2">
-            <div className="text-2xl font-bold text-gray-900 dark:text-white tabular-nums">
-              {formatCurrency(financialMetrics.avgCostPerProject)}
-            </div>
-            <div className="mt-2 text-xs text-gray-500 dark:text-gray-400 flex items-center justify-between border-t border-gray-100 dark:border-[#2A2A2A] pt-2">
-              <span>Across Projects:</span>
-              <span className="tabular-nums text-gray-700 dark:text-gray-300">
-                {financialMetrics.totalProjectsCount} Total
+            <div className="flex items-baseline justify-between gap-2">
+              <div className="text-2xl font-bold text-gray-900 dark:text-white tabular-nums">
+                {formatCurrency(periodAggregates[avgCostPeriod].avgCostPerProject)}
+              </div>
+              <span className="text-[10px] text-gray-500 dark:text-gray-400 tabular-nums shrink-0">
+                {periodAggregates[avgCostPeriod].projectCount} Proj
               </span>
             </div>
+            {renderPeriodToggleBar(
+              avgCostPeriod,
+              setAvgCostPeriod,
+              getPeriodLabel(avgCostPeriod, 'Avg')
+            )}
           </div>
         </div>
 
@@ -1302,7 +1340,7 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
           </div>
 
           <div className="w-full h-72 min-h-[288px] min-w-0 pt-2">
-            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={260}>
+            <ResponsiveContainer width="100%" height={270} initialDimension={{ width: 600, height: 270 }}>
               <AreaChart data={monthlyChartData} margin={{ top: 10, right: 10, left: -15, bottom: 0 }}>
                 <defs>
                   <linearGradient id="colorRevenue" x1="0" y1="0" x2="0" y2="1">
@@ -1538,190 +1576,6 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
           </div>
         </div>
 
-        {/* Panel 3: Performance Rankings - 4 Dedicated Cards */}
-        <div className="lg:col-span-3 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-          {/* Card 1: Top Client (Best of Last Month N-1) */}
-          <div className="bg-white dark:bg-[#1E1E1E] rounded-xl p-5 border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 transition-all shadow-sm flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between mb-3">
-                <div className="flex items-center space-x-2.5">
-                  <div className="p-2 rounded-lg bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/30">
-                    <Trophy className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-[#D4AF37]">
-                      Top Client
-                    </span>
-                    <h4 className="text-xs text-gray-500 dark:text-gray-400">
-                      Best of Last Month ({performanceRankings.lastCycleMonthName})
-                    </h4>
-                  </div>
-                </div>
-                <span className="text-[10px] bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 rounded-full text-amber-600 dark:text-amber-400 tabular-nums font-semibold">
-                  Cycle N-1
-                </span>
-              </div>
-
-              <div className="mt-2">
-                <div
-                  className="text-base font-bold text-gray-900 dark:text-white tracking-wide truncate"
-                  title={performanceRankings.lastMonthTopClient.name}
-                >
-                  {toTitleCase(performanceRankings.lastMonthTopClient.name)}
-                </div>
-                <div className="mt-2 flex items-baseline space-x-2">
-                  <span className="text-xl font-bold text-[#D4AF37] tabular-nums">
-                    {formatCurrency(performanceRankings.lastMonthTopClient.revenue)}
-                  </span>
-                  <span className="text-xs text-gray-500 dark:text-gray-400">Settled Revenue</span>
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-4 pt-3 border-t border-gray-100 dark:border-[#2A2A2A] flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-              <span>Projects Delivered:</span>
-              <span className="font-semibold text-gray-800 dark:text-gray-200 tabular-nums">
-                {performanceRankings.lastMonthTopClient.projectCount}{' '}
-                {performanceRankings.lastMonthTopClient.projectCount === 1 ? 'Project' : 'Projects'}
-              </span>
-            </div>
-          </div>
-
-          {/* Card 2: All-Time Star Client */}
-          <div className="bg-white dark:bg-[#1E1E1E] rounded-xl p-5 border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 transition-all shadow-sm flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between mb-3">
-                <div className="flex items-center space-x-2.5">
-                  <div className="p-2 rounded-lg bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/30">
-                    <Award className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-[#D4AF37]">
-                      Star Client
-                    </span>
-                    <h4 className="text-xs text-gray-500 dark:text-gray-400">All-Time Star Account</h4>
-                  </div>
-                </div>
-                <span className="text-[10px] bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 rounded-full text-emerald-600 dark:text-emerald-400 tabular-nums font-semibold">
-                  All-Time #1
-                </span>
-              </div>
-
-              <div className="mt-2">
-                <div
-                  className="text-base font-bold text-gray-900 dark:text-white tracking-wide truncate"
-                  title={performanceRankings.allTimeStarClient.name}
-                >
-                  {toTitleCase(performanceRankings.allTimeStarClient.name)}
-                </div>
-                <div className="mt-2 flex items-baseline space-x-2">
-                  <span className="text-xl font-bold text-[#D4AF37] tabular-nums">
-                    {formatCurrency(performanceRankings.allTimeStarClient.revenue)}
-                  </span>
-                  <span className="text-xs text-gray-500 dark:text-gray-400">Lifetime Revenue</span>
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-4 pt-3 border-t border-gray-100 dark:border-[#2A2A2A] flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-              <span>Lifetime Projects:</span>
-              <span className="font-semibold text-gray-800 dark:text-gray-200 tabular-nums">
-                {performanceRankings.allTimeStarClient.projectCount}{' '}
-                {performanceRankings.allTimeStarClient.projectCount === 1 ? 'Project' : 'Projects'}
-              </span>
-            </div>
-          </div>
-
-          {/* Card 3: Top Performer (Best of Last Month N-1) */}
-          <div className="bg-white dark:bg-[#1E1E1E] rounded-xl p-5 border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 transition-all shadow-sm flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between mb-3">
-                <div className="flex items-center space-x-2.5">
-                  <div className="p-2 rounded-lg bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/30">
-                    <Star className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-[#D4AF37]">
-                      Top Performer
-                    </span>
-                    <h4 className="text-xs text-gray-500 dark:text-gray-400">
-                      Best of Last Month ({performanceRankings.lastCycleMonthName})
-                    </h4>
-                  </div>
-                </div>
-                <span className="text-[10px] bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 rounded-full text-amber-600 dark:text-amber-400 tabular-nums font-semibold">
-                  {performanceRankings.lastMonthTopPerformer?.role || 'Top Earner'}
-                </span>
-              </div>
-
-              <div className="mt-2">
-                <div className="text-base font-bold text-gray-900 dark:text-white tracking-wide truncate">
-                  {performanceRankings.lastMonthTopPerformer
-                    ? formatIndianName(performanceRankings.lastMonthTopPerformer.name)
-                    : 'No Commissions Logged'}
-                </div>
-                <div className="mt-2 flex items-baseline space-x-2">
-                  <span className="text-xl font-bold text-[#D4AF37] tabular-nums">
-                    {formatCurrency(performanceRankings.lastMonthTopPerformer?.totalEarned || 0)}
-                  </span>
-                  <span className="text-xs text-gray-500 dark:text-gray-400">
-                    Earned in {performanceRankings.lastCycleMonthName}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-4 pt-3 border-t border-gray-100 dark:border-[#2A2A2A] flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-              <span>Monthly Deliverables:</span>
-              <span className="font-semibold text-gray-800 dark:text-gray-200 tabular-nums">
-                {performanceRankings.lastMonthTopPerformer?.projectCount || 0} Projects
-              </span>
-            </div>
-          </div>
-
-          {/* Card 4: All-Time Top Performer */}
-          <div className="bg-white dark:bg-[#1E1E1E] rounded-xl p-5 border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 transition-all shadow-sm flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between mb-3">
-                <div className="flex items-center space-x-2.5">
-                  <div className="p-2 rounded-lg bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/30">
-                    <Crown className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-[#D4AF37]">
-                      Top Performer
-                    </span>
-                    <h4 className="text-xs text-gray-500 dark:text-gray-400">All-Time Top Performer</h4>
-                  </div>
-                </div>
-                <span className="text-[10px] bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 rounded-full text-emerald-600 dark:text-emerald-400 tabular-nums font-semibold">
-                  {performanceRankings.allTimeTopPerformer?.role || 'Lifetime MVP'}
-                </span>
-              </div>
-
-              <div className="mt-2">
-                <div className="text-base font-bold text-gray-900 dark:text-white tracking-wide truncate">
-                  {performanceRankings.allTimeTopPerformer
-                    ? formatIndianName(performanceRankings.allTimeTopPerformer.name)
-                    : 'No Commissions Logged'}
-                </div>
-                <div className="mt-2 flex items-baseline space-x-2">
-                  <span className="text-xl font-bold text-[#D4AF37] tabular-nums">
-                    {formatCurrency(performanceRankings.allTimeTopPerformer?.totalEarned || 0)}
-                  </span>
-                  <span className="text-xs text-gray-500 dark:text-gray-400">Lifetime Payout</span>
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-4 pt-3 border-t border-gray-100 dark:border-[#2A2A2A] flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-              <span>Lifetime Projects:</span>
-              <span className="font-semibold text-gray-800 dark:text-gray-200 tabular-nums">
-                {performanceRankings.allTimeTopPerformer?.projectCount || 0} Total Projects
-              </span>
-            </div>
-          </div>
-        </div>
       </div>
     </div>
   );

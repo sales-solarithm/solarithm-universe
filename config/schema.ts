@@ -3,6 +3,7 @@ import { parseSafeDate, resolveProjectDate } from '../lib/projectUtils';
 export const COLLECTIONS = {
   USERS: 'users',
   EMPLOYEES: 'employees',
+  STAFF_DIRECTORY: 'staffDirectory',
   APPROVALS: 'approvals',
   AUDIT_LOGS: 'auditLogs',
   APPS: 'registeredApps',

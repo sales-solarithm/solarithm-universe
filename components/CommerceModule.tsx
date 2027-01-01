@@ -4,7 +4,7 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   collection,
   addDoc,
-  onSnapshot,
+  getDocs,
   serverTimestamp
 } from 'firebase/firestore';
 import { db } from '@/src/lib/firebase';
@@ -193,53 +193,29 @@ export default function CommerceModule({
   pricingRules = []
 }: CommerceModuleProps) {
   const { scopes: cachedScopes, packagePlans: cachedPackagePlans } = useDataCache();
+  const [fallbackStaffDirectory, setFallbackStaffDirectory] = useState<any[]>([]);
 
-  // Single permitted Firestore subscription: /packages (with safe fallback)
-  const [packagesDocs, setPackagesDocs] = useState<PackagePlanDocument[]>([]);
-
+  const usersCount = Array.isArray(users) ? users.length : 0;
   useEffect(() => {
-    if (!db) return;
-    const unsub = onSnapshot(
-      collection(db, 'packages'),
-      (snap) => {
-        if (snap.empty) {
-          setPackagesDocs([]);
-          return;
-        }
-        const loaded: PackagePlanDocument[] = snap.docs.map((d) => {
-          const data = d.data();
-          const ppm = Number(data.projectsPerMonth) || 100;
-          const dur = Number(data.durationMonths) || 1;
-          const bonus = Number(data.bonusProjects) || 0;
-          return {
-            id: d.id,
-            scope: String(data.scope || data.scopeCovered || 'Pre-Design'),
-            projectsPerMonth: ppm,
-            durationMonths: dur,
-            upfrontPrice: Number(data.upfrontPrice) || 0,
-            bonusProjects: bonus,
-            totalAllowedProjects: Number(data.totalAllowedProjects) || computeTotalAllowed(ppm, dur, bonus),
-            status: data.status === 'inactive' ? 'inactive' : 'active',
-            createdAt: data.createdAt,
-            updatedAt: data.updatedAt
-          };
-        });
-        setPackagesDocs(loaded);
-      },
-      (err) => {
-        console.warn('[CommerceModule] /packages listener skipped/fallback:', err?.message);
-      }
-    );
-    return () => unsub();
-  }, []);
+    if (!db || usersCount > 0) return;
+    let active = true;
+    getDocs(collection(db, COLLECTIONS.STAFF_DIRECTORY))
+      .then((snap) => {
+        if (!active) return;
+        setFallbackStaffDirectory(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [usersCount]);
 
   const availablePackages = useMemo<PackagePlanDocument[]>(() => {
-    if (packagesDocs.length > 0) return packagesDocs.filter((p) => p.status !== 'inactive');
     if (cachedPackagePlans && cachedPackagePlans.length > 0) {
       return cachedPackagePlans.filter((p) => p.status !== 'inactive');
     }
     return CANONICAL_DEFAULT_PACKAGE_PLANS.filter((p) => p.status !== 'inactive');
-  }, [packagesDocs, cachedPackagePlans]);
+  }, [cachedPackagePlans]);
 
   // Sub-tab & toast state
   const [activeSubTab, setActiveSubTab] = useState<CommerceSubTab>('my_projects');
@@ -360,8 +336,9 @@ export default function CommerceModule({
   }, [cachedScopes]);
 
   const activeDesigners = useMemo<DesignerPerson[]>(() => {
-    return filterAndDeduplicateDesigners(users, { includeOwners: true });
-  }, [users]);
+    const directorySource = Array.isArray(users) && users.length > 0 ? users : fallbackStaffDirectory;
+    return filterAndDeduplicateDesigners(directorySource, { includeOwners: true });
+  }, [users, fallbackStaffDirectory]);
 
   const designerOptions = useMemo<SearchableSelectOption[]>(() => {
     return activeDesigners.map((d) => ({
@@ -1123,12 +1100,16 @@ export default function CommerceModule({
         [PROJECT_FIELDS.PRICING_CATEGORY]: pEffectiveTier,
         [PROJECT_FIELDS.STATUS]: 'not_started',
         [PROJECT_FIELDS.PAYMENT_STATUS]: 'UNPAID',
-        calculatedCost: pEstimatedCost,
-        finalCost: pEstimatedCost,
-        cost: pEstimatedCost,
-        amount: pEstimatedCost,
-        totalCost: pEstimatedCost,
-        price: pEstimatedCost,
+        ...(isOwnerOrAdmin
+          ? {
+              calculatedCost: pEstimatedCost,
+              finalCost: pEstimatedCost,
+              cost: pEstimatedCost,
+              amount: pEstimatedCost,
+              totalCost: pEstimatedCost,
+              price: pEstimatedCost
+            }
+          : {}),
         [PROJECT_FIELDS.UPGRADE_HISTORY]: [],
         createdBy: activeEmail || activeUserName,
         [PROJECT_FIELDS.CREATED_AT]: nowIso,

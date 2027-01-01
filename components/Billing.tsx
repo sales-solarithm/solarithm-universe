@@ -66,12 +66,14 @@ import {
   determineClientGSTRule,
   ClientGSTRule,
   compareInvoicesDateDesc,
-  isInvoiceGST
+  isInvoiceGST,
+  resolveNextInvoiceNumberForYear
 } from '@/src/lib/invoicePdfEngine';
 import { collection, onSnapshot } from 'firebase/firestore';
 import { db } from '@/src/lib/firebase';
 import { useBillingState, blankInvoice, blankLineItem } from '@/src/lib/useBillingState';
 import { useCompanySettings } from '@/src/lib/useCompanySettings';
+import { useDataCache } from '@/src/components/DataCacheContext';
 import { 
   parseSafeDate, 
   formatSafeDate, 
@@ -194,9 +196,10 @@ export default function BillingModule({
   users: externalUsers,
   onNavigateToGlobalSettings
 }: BillingModuleProps) {
+  const { employees: cachedEmployees } = useDataCache();
   const [internalUsers, setInternalUsers] = useState<any[]>([]);
   useEffect(() => {
-    if (externalUsers !== undefined) return;
+    if (externalUsers !== undefined || cachedEmployees !== null) return;
     try {
       const unsub = onSnapshot(collection(db, 'users'), (snapshot) => {
         setInternalUsers(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
@@ -205,8 +208,12 @@ export default function BillingModule({
     } catch {
       // ignore
     }
-  }, [externalUsers]);
-  const activeUsers = externalUsers !== undefined ? externalUsers : internalUsers;
+  }, [externalUsers, cachedEmployees]);
+  const activeUsers = externalUsers !== undefined
+    ? externalUsers
+    : cachedEmployees !== null
+      ? cachedEmployees
+      : internalUsers;
 
   const { companySettings } = useCompanySettings();
   const {
@@ -642,7 +649,62 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
     });
   }, [externalProjects, billingMonth]);
 
-  // Directive 2: Filter clients so the dropdown ONLY displays clients who have projects in the chosen month
+  // Shared helper to compute project capacity, scope, title, tier & evaluated full cost
+  const evaluateProjectBillingInfo = useCallback(
+    (p: any, activeClient: any) => {
+      const rawCapacity = String(p.plantCapacity || p.systemCapacity || p.capacity || p.kw || '0');
+      const kw = parseFloat(rawCapacity.replace(/[^\d.]/g, '')) || 0;
+      const rawScope = String(p.scopeOfWork || p.scope || p.workScope || '').trim();
+      const scope: string = rawScope ? formatScopeTitleCase(rawScope) : 'Pre-Design';
+      const projName =
+        p.projectName ||
+        p.name ||
+        p.projectTitle ||
+        (p.projectNumber ? `Project ${p.projectNumber}` : 'Solar Engineering Deliverable');
+      const pDate = getProjectDate(p) || new Date();
+      const effectiveTier = resolveEffectivePricingCategory(activeClient, pDate);
+
+      let evaluatedFullCost = 0;
+      if (isZeroOrPositive(p.finalCost)) {
+        evaluatedFullCost = Number(p.finalCost);
+      } else if (isZeroOrPositive(p.calculatedCost)) {
+        evaluatedFullCost = Number(p.calculatedCost);
+      } else if (isZeroOrPositive(p.cost)) {
+        evaluatedFullCost = Number(p.cost);
+      } else if (isZeroOrPositive(p.amount)) {
+        evaluatedFullCost = Number(p.amount);
+      } else {
+        const normProjectScope = normalizeScopeKey(scope);
+        const matchedRule = pricingRulesByTierScope.get(`${effectiveTier}::${normProjectScope}`);
+        if (matchedRule && Array.isArray(matchedRule.capacityRows) && matchedRule.capacityRows.length > 0) {
+          const matchedRow = findMatchingCapacityRow(matchedRule.capacityRows, kw);
+          if (matchedRow) {
+            evaluatedFullCost = calculateSlabCost(matchedRow, kw);
+          }
+        } else if (matchedRule && isZeroOrPositive(matchedRule.basePrice || matchedRule.price)) {
+          const base = Number(matchedRule.basePrice || matchedRule.price || 0);
+          const pType = String(matchedRule.priceType || '').toLowerCase();
+          const isPerKw =
+            pType.includes('kw') ||
+            pType === 'per kw' ||
+            pType === 'per_kw' ||
+            matchedRule.ratePerKw !== undefined ||
+            matchedRule.pricePerKw !== undefined;
+          evaluatedFullCost = isPerKw ? base * kw : base;
+        } else {
+          const compoundCost = calculateCompoundPackagePrice(scope, kw, effectiveTier, undefined, externalPricingRules);
+          if (compoundCost > 0) {
+            evaluatedFullCost = compoundCost;
+          }
+        }
+      }
+
+      return { kw, scope, projName, pDate, effectiveTier, evaluatedFullCost };
+    },
+    [pricingRulesByTierScope, externalPricingRules]
+  );
+
+  // Directive 2: Filter clients so Step 2 dropdown ONLY displays clients with at least 1 unbilled / upgrade-pending project in the chosen month
   const filteredClientsForMonth = useMemo(() => {
     if (!billingMonth || projectsInSelectedMonth.length === 0) return [];
 
@@ -650,6 +712,7 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
       id: string;
       name: string;
       projectCountInMonth: number;
+      unbilledCountInMonth: number;
       rawClient: any;
     }>();
 
@@ -665,32 +728,86 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
       const clientKey = matched?.id || pClientId || (pClientName ? `name_${pClientName.toLowerCase()}` : null);
       if (!clientKey) return;
 
+      const canonicalName = matched?.companyName || matched?.name || pClientName || 'Client';
+      const rawClient = matched || {
+        id: pClientId || clientKey,
+        companyName: canonicalName,
+        name: canonicalName,
+        gstin: proj.clientGstin || proj.gstin || '',
+        billingAddress: proj.clientAddress || '',
+        phone: proj.clientPhone || ''
+      };
+
+      // Check whether this project is unbilled or has an unbilled scope-upgrade delta > 0
+      const activeMatches = findMatchingInvoicesIndexed(proj, invoiceIndex).filter((inv) => {
+        if (currentInvoice?.id && inv.id === currentInvoice.id && !currentInvoice._isNew) return false;
+        const st = String(inv.status || '').toUpperCase().trim();
+        if (st === 'CANCELLED') return false;
+        const invClientId = String(inv.clientId || '').trim().toLowerCase();
+        const invClientName = String(inv.client?.name || '').trim().toLowerCase();
+        const curClientId = String(rawClient.id || '').trim().toLowerCase();
+        const curClientName = canonicalName.toLowerCase();
+        return (
+          (invClientId && curClientId && invClientId === curClientId) ||
+          (invClientName && curClientName && invClientName === curClientName)
+        );
+      });
+
+      let isUnbilledOrUpgradePending = activeMatches.length === 0;
+      if (!isUnbilledOrUpgradePending) {
+        const { evaluatedFullCost } = evaluateProjectBillingInfo(proj, rawClient);
+        let priorBilledAmount = 0;
+        activeMatches.forEach((pInv) => {
+          const st = String(pInv.status || '').toUpperCase().trim();
+          let projectRowCharge = 0;
+          (pInv.rows || []).forEach((r: any) => {
+            const rProjId = String(r.projectId || '').trim();
+            const rDesc = String(r.desc || '').toLowerCase();
+            if (rProjId === proj.id || (proj.projectName && rDesc.includes(String(proj.projectName).toLowerCase()))) {
+              projectRowCharge += Number(r.charge) || 0;
+            }
+          });
+          if (st === 'PAID' || st === 'SETTLED' || st === 'FULL') {
+            priorBilledAmount +=
+              projectRowCharge > 0
+                ? projectRowCharge
+                : (Number(pInv.totals?.payable) || Number(pInv.amountReceived) || 0);
+          } else {
+            priorBilledAmount += projectRowCharge;
+          }
+        });
+        isUnbilledOrUpgradePending =
+          evaluatedFullCost > priorBilledAmount || hasExplicitUpgradeInMonth(proj, billingMonth);
+      }
+
       const existing = clientMap.get(clientKey);
       if (existing) {
         existing.projectCountInMonth += 1;
+        if (isUnbilledOrUpgradePending) existing.unbilledCountInMonth += 1;
       } else {
-        const canonicalName = matched?.companyName || matched?.name || pClientName || 'Client';
         clientMap.set(clientKey, {
           id: matched?.id || pClientId || clientKey,
           name: canonicalName,
           projectCountInMonth: 1,
-          rawClient: matched || {
-            id: pClientId || clientKey,
-            companyName: canonicalName,
-            name: canonicalName,
-            gstin: proj.clientGstin || proj.gstin || '',
-            billingAddress: proj.clientAddress || '',
-            phone: proj.clientPhone || ''
-          }
+          unbilledCountInMonth: isUnbilledOrUpgradePending ? 1 : 0,
+          rawClient
         });
       }
     });
 
-    // ONLY show clients with > 0 projects in this specific month
+    // ONLY show clients with >= 1 unbilled / upgrade-pending project in this specific month
     return Array.from(clientMap.values())
-      .filter((c) => c.projectCountInMonth > 0)
+      .filter((c) => c.unbilledCountInMonth > 0)
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [clientLookupMaps, projectsInSelectedMonth, billingMonth]);
+  }, [
+    clientLookupMaps,
+    projectsInSelectedMonth,
+    billingMonth,
+    invoiceIndex,
+    evaluateProjectBillingInfo,
+    currentInvoice?.id,
+    currentInvoice?._isNew
+  ]);
 
   // Trailing 10-Month Composed Billing & Cleared Revenue Activity (Recharts)
   const billingChartData = useMemo(() => {
@@ -875,9 +992,11 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
         nextInvNo.startsWith('BILL-');
 
       if (isDefaultSequence) {
-        nextInvNo = enabled
-          ? (settings.nextGstInvNo || settings.nextInvNo || 'IN-SRD-2026-38')
-          : (settings.nextNonGstInvNo || 'BILL-SRD-2026-01');
+        const activeYear = currentInvoice.invDate?.slice(0, 4) || String(new Date().getFullYear());
+        const rawNext = enabled
+          ? (settings.nextGstInvNo || settings.nextInvNo || `IN-SRD-${activeYear}-01`)
+          : (settings.nextNonGstInvNo || `BILL-SRD-${activeYear}-01`);
+        nextInvNo = resolveNextInvoiceNumberForYear(rawNext, enabled, currentInvoice.invDate, invoices);
       }
     }
 
@@ -1158,7 +1277,7 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
       `Are you sure you want to permanently delete invoice #${inv.invNo} (${inv.client?.name || 'Client'})? This action cannot be undone.`,
       async () => {
         try {
-          await deleteInvoice(inv.id);
+          await deleteInvoice(inv.id, externalProjects);
           showToast(`Invoice ${inv.invNo} permanently deleted ✓`, 'success');
         } catch (err) {
           console.error('Error deleting invoice:', err);
@@ -1214,6 +1333,32 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
     }[]
   >([]);
 
+  // Searchable "+ Add Project" picker state for Step 3
+  const [isProjectPickerOpen, setIsProjectPickerOpen] = useState(false);
+  const [projectPickerSearch, setProjectPickerSearch] = useState('');
+  const projectPickerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isProjectPickerOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (projectPickerRef.current && !projectPickerRef.current.contains(e.target as Node)) {
+        setIsProjectPickerOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsProjectPickerOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isProjectPickerOpen]);
+
+
   // Instant Project Auto-Mapping Engine with Upgrade Accounting & Subscription Quota
   const autoMapProjectsForClientAndMonth = (
     targetClientId: string | null,
@@ -1252,7 +1397,7 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
       return hasExplicitUpgradeInMonth(proj, targetMonth);
     });
 
-    let detectedPendingNotices: {
+    const detectedPendingNotices: {
       projectId: string;
       projectName: string;
       invNo: string;
@@ -1264,55 +1409,12 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
 
     let totalAdvanceCredit = 0;
     let processedQuotaProjectsCount = 0;
+    let skippedAlreadyBilledCount = 0;
 
     if (matchingProjects.length > 0) {
       const mappedRows: InvoiceRow[] = matchingProjects
         .map((p): InvoiceRow | null => {
-          const rawCapacity = String(p.plantCapacity || p.systemCapacity || p.capacity || p.kw || '0');
-          const kw = parseFloat(rawCapacity.replace(/[^\d.]/g, '')) || 0;
-
-          // Scope resolution: Preserve authentic project scope without heuristic degradation
-          const rawScope = String(p.scopeOfWork || p.scope || p.workScope || '').trim();
-          const scope: string = rawScope ? formatScopeTitleCase(rawScope) : 'Pre-Design';
-
-          const projName = p.projectName || p.name || p.projectTitle || (p.projectNumber ? `Project ${p.projectNumber}` : 'Solar Engineering Deliverable');
-
-          // Effective-dated tier resolution for client at project date
-          const pDate = getProjectDate(p) || new Date();
-          const effectiveTier = resolveEffectivePricingCategory(activeClient, pDate);
-
-          // Evaluate project cost
-          let evaluatedFullCost = 0;
-          if (isZeroOrPositive(p.finalCost)) {
-            evaluatedFullCost = Number(p.finalCost);
-          } else if (isZeroOrPositive(p.calculatedCost)) {
-            evaluatedFullCost = Number(p.calculatedCost);
-          } else if (isZeroOrPositive(p.cost)) {
-            evaluatedFullCost = Number(p.cost);
-          } else if (isZeroOrPositive(p.amount)) {
-            evaluatedFullCost = Number(p.amount);
-          } else {
-            // Dynamic evaluation via pre-indexed pricing slab Map and effective tier
-            const normProjectScope = normalizeScopeKey(scope);
-            const matchedRule = pricingRulesByTierScope.get(`${effectiveTier}::${normProjectScope}`);
-            if (matchedRule && Array.isArray(matchedRule.capacityRows) && matchedRule.capacityRows.length > 0) {
-              const matchedRow = findMatchingCapacityRow(matchedRule.capacityRows, kw);
-              if (matchedRow) {
-                evaluatedFullCost = calculateSlabCost(matchedRow, kw);
-              }
-            } else if (matchedRule && isZeroOrPositive(matchedRule.basePrice || matchedRule.price)) {
-              const base = Number(matchedRule.basePrice || matchedRule.price || 0);
-              const pType = String(matchedRule.priceType || '').toLowerCase();
-              const isPerKw = pType.includes('kw') || pType === 'per kw' || pType === 'per_kw' || matchedRule.ratePerKw !== undefined || matchedRule.pricePerKw !== undefined;
-              evaluatedFullCost = isPerKw ? base * kw : base;
-            } else {
-              // Check compound package pricing (e.g., "Pre-Design + PVsyst", "Pipe Calculation")
-              const compoundCost = calculateCompoundPackagePrice(scope, kw, effectiveTier, undefined, externalPricingRules);
-              if (compoundCost > 0) {
-                evaluatedFullCost = compoundCost;
-              }
-            }
-          }
+          const { kw, scope, projName, effectiveTier, evaluatedFullCost } = evaluateProjectBillingInfo(p, activeClient);
 
           // Check if client has active Subscription Package
           if (activeClient && activeClient.commercialModel === 'FIXED_PACKAGE' && activeClient.subscriptionPlan) {
@@ -1354,30 +1456,40 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
           }
 
           // Standard / Upgraded Project Billing Engine:
-          // Scan only invoices belonging strictly to this specific client that contain this specific project
-          const matchingInvoices = findMatchingInvoicesIndexed(p, invoiceIndex).filter((inv) => {
+          // Scan only ACTIVE (non-cancelled) invoices belonging strictly to this specific client that contain this specific project
+          const activeMatchingInvoices = findMatchingInvoicesIndexed(p, invoiceIndex).filter((inv) => {
             if (inv.id === activeInv.id) return false;
+            const st = String(inv.status || '').toUpperCase().trim();
+            if (st === 'CANCELLED') return false;
             // Strict client scoping to avoid any invoice cross-contamination
             const invClientId = String(inv.clientId || '').trim().toLowerCase();
             const invClientName = String(inv.client?.name || '').trim().toLowerCase();
             const curClientId = String(targetClientId || '').trim().toLowerCase();
             const curClientName = String(activeClient?.companyName || activeClient?.name || activeInv.client?.name || '').trim().toLowerCase();
-            const clientMatches = (invClientId && curClientId && invClientId === curClientId) ||
-                                  (invClientName && curClientName && invClientName === curClientName);
-            return clientMatches;
+            return (
+              (invClientId && curClientId && invClientId === curClientId) ||
+              (invClientName && curClientName && invClientName === curClientName)
+            );
           });
 
-          if (matchingInvoices.length > 0) {
+          if (activeMatchingInvoices.length > 0) {
             let priorPaidCollected = 0;
+            let priorPaidBilledAmount = 0;
             let priorPendingCollected = 0;
             let priorPendingBilledAmount = 0;
             const priorInvNumbers: string[] = [];
+            const projectPendingCandidates: {
+              projectId: string;
+              projectName: string;
+              invNo: string;
+              oldAmount: number;
+              invoiceId: string;
+            }[] = [];
             let hasPaidInvoice = false;
             let hasPendingInvoice = false;
 
-            matchingInvoices.forEach((pInv) => {
+            activeMatchingInvoices.forEach((pInv) => {
               const st = String(pInv.status || '').toUpperCase().trim();
-              if (st === 'CANCELLED') return;
 
               let projectRowCharge = 0;
               (pInv.rows || []).forEach((r: any) => {
@@ -1394,10 +1506,11 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
 
               if (st === 'PAID' || st === 'SETTLED' || st === 'FULL') {
                 hasPaidInvoice = true;
-                const collected = projectRowCharge > 0
+                const billed = projectRowCharge > 0
                   ? projectRowCharge
                   : (Number(pInv.totals?.payable) || Number(pInv.amountReceived) || 0);
-                priorPaidCollected += collected;
+                priorPaidBilledAmount += billed;
+                priorPaidCollected += billed;
               } else if (st === 'PARTIALLY_PAID' || st === 'PENDING') {
                 hasPendingInvoice = true;
                 priorPendingBilledAmount += projectRowCharge;
@@ -1409,33 +1522,43 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                     : Math.min(projectRowCharge, Math.round(invoiceReceived * (projectRowCharge / invoiceTotal)));
                   priorPendingCollected += Math.min(rowShare > 0 ? rowShare : invoiceReceived, projectRowCharge > 0 ? projectRowCharge : invoiceReceived);
                 }
-                detectedPendingNotices.push({
+                projectPendingCandidates.push({
                   projectId: p.id,
                   projectName: projName,
                   invNo: pInv.invNo || (st === 'PARTIALLY_PAID' ? 'Partially Paid' : 'Pending'),
                   oldAmount: projectRowCharge,
-                  newAmount: evaluatedFullCost,
-                  deltaAmount: Math.max(0, evaluatedFullCost - projectRowCharge),
                   invoiceId: pInv.id
                 });
               }
             });
 
+            const priorBilledAmount = priorPaidBilledAmount + priorPendingBilledAmount;
+            const remainingDelta = Math.max(0, evaluatedFullCost - priorBilledAmount);
+
+            // Exclude already-billed projects when incremental delta is ₹0 (no unbilled upgrade delta)
+            if (evaluatedFullCost <= priorBilledAmount || remainingDelta <= 0) {
+              skippedAlreadyBilledCount += 1;
+              return null;
+            }
+
             const invListStr = Array.from(new Set(priorInvNumbers)).join(', ') || 'Prior';
 
             // Branch on pendingResolutionMode ('delta' vs 'full') when prior PENDING/PARTIALLY_PAID invoice exists
             if (hasPendingInvoice && pendingResolutionMode === 'delta') {
-              if (priorPaidCollected > 0) {
-                totalAdvanceCredit += priorPaidCollected;
-              }
-              const deltaCharge = Math.max(0, evaluatedFullCost - priorPendingBilledAmount);
-              const desc = `${projName} (Incremental Scope Upgrade Delta over Pending Inv #${invListStr}: ₹${priorPendingBilledAmount.toLocaleString('en-IN')})`;
+              projectPendingCandidates.forEach((cand) => {
+                detectedPendingNotices.push({
+                  ...cand,
+                  newAmount: evaluatedFullCost,
+                  deltaAmount: remainingDelta
+                });
+              });
+              const desc = `${projName} (Incremental Scope Upgrade Delta over Pending Inv #${invListStr}: ₹${priorBilledAmount.toLocaleString('en-IN')})`;
               return {
                 id: uid('row'),
                 desc,
                 scope,
                 kw,
-                charge: deltaCharge,
+                charge: remainingDelta,
                 projectId: p.id
               };
             }
@@ -1498,20 +1621,159 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
 
       setIsDirty(true);
 
-      if (totalAdvanceCredit > 0) {
+      const skippedSuffix =
+        skippedAlreadyBilledCount > 0
+          ? ` • ${skippedAlreadyBilledCount} already-billed project(s) excluded`
+          : '';
+
+      if (mappedRows.length === 0 && skippedAlreadyBilledCount > 0) {
         showToast(
-          `Auto-mapped ${mappedRows.length} project(s) with ₹${totalAdvanceCredit.toLocaleString('en-IN')} Prior Payment Credit applied ✓`,
+          `${skippedAlreadyBilledCount} already-billed project(s) excluded — nothing pending to bill for ${targetMonth}`,
+          'info'
+        );
+      } else if (totalAdvanceCredit > 0) {
+        showToast(
+          `Auto-mapped ${mappedRows.length} project(s) with ₹${totalAdvanceCredit.toLocaleString('en-IN')} Prior Payment Credit applied${skippedSuffix} ✓`,
           'success'
         );
       } else {
-        showToast(`Auto-mapped ${mappedRows.length} project(s) for ${targetMonth} ✓`, 'success');
+        showToast(`Auto-mapped ${mappedRows.length} project(s) for ${targetMonth}${skippedSuffix} ✓`, 'success');
       }
     } else {
       setPendingNotices([]);
       showToast(`No projects found for selected client in ${targetMonth}`, 'info');
     }
   };
+
+  // All projects belonging to the selected client across ANY month (for "+ Add Project" picker)
+  const clientAllProjectsForPicker = useMemo(() => {
+    const targetClientId = currentInvoice.clientId;
+    const targetClientName = String(currentInvoice.client?.name || '').trim().toLowerCase();
+    if (!targetClientId && !targetClientName) return [];
+
+    const activeClient =
+      (targetClientId ? filteredClientsForMonth.find((c) => c.id === targetClientId)?.rawClient : null) ||
+      (targetClientId ? clientLookupMaps.byId.get(String(targetClientId)) : null);
+
+    const addedIds = new Set(
+      (currentInvoice.rows || []).map((r) => String(r.projectId || '').trim()).filter(Boolean)
+    );
+
+    return externalProjects
+      .filter((proj) => {
+        const pClientId = proj.clientId || proj.matchedClient?.id;
+        const pClientName = String(proj.clientName || proj.matchedClient?.companyName || proj.matchedClient?.name || '')
+          .trim()
+          .toLowerCase();
+        const idMatch = Boolean(targetClientId && pClientId === targetClientId);
+        const nameMatch = Boolean(targetClientName && pClientName && pClientName === targetClientName);
+        return idMatch || nameMatch;
+      })
+      .map((proj) => {
+        const { kw, scope, projName, pDate, evaluatedFullCost } = evaluateProjectBillingInfo(proj, activeClient);
+        const activeMatches = findMatchingInvoicesIndexed(proj, invoiceIndex).filter((inv) => {
+          if (inv.id === currentInvoice.id) return false;
+          const st = String(inv.status || '').toUpperCase().trim();
+          if (st === 'CANCELLED') return false;
+          const invClientId = String(inv.clientId || '').trim().toLowerCase();
+          const invClientName = String(inv.client?.name || '').trim().toLowerCase();
+          const curClientId = String(targetClientId || '').trim().toLowerCase();
+          const curClientName = String(activeClient?.companyName || activeClient?.name || targetClientName).trim().toLowerCase();
+          return (
+            (invClientId && curClientId && invClientId === curClientId) ||
+            (invClientName && curClientName && invClientName === curClientName)
+          );
+        });
+
+        const isAdded = addedIds.has(String(proj.id || '').trim());
+        const isAlreadyBilled = activeMatches.length > 0;
+        const priorInvNo = activeMatches.map((inv) => inv.invNo).filter(Boolean).join(', ');
+        const displayDate = pDate ? formatSafeDate(pDate, 'display') : '';
+        const timestamp = pDate ? pDate.getTime() : 0;
+
+        return {
+          id: proj.id,
+          projectName: projName,
+          displayDate,
+          timestamp,
+          scope,
+          kw,
+          evaluatedFullCost,
+          isAdded,
+          isAlreadyBilled,
+          priorInvNo
+        };
+      })
+      .sort((a, b) => b.timestamp - a.timestamp);
+  }, [
+    currentInvoice.clientId,
+    currentInvoice.client?.name,
+    currentInvoice.id,
+    currentInvoice.rows,
+    externalProjects,
+    filteredClientsForMonth,
+    clientLookupMaps,
+    evaluateProjectBillingInfo,
+    invoiceIndex
+  ]);
+
+  const filteredPickerProjects = useMemo(() => {
+    const q = projectPickerSearch.trim().toLowerCase();
+    if (!q) return clientAllProjectsForPicker;
+    return clientAllProjectsForPicker.filter(
+      (item) =>
+        item.projectName.toLowerCase().includes(q) ||
+        item.scope.toLowerCase().includes(q) ||
+        item.displayDate.toLowerCase().includes(q) ||
+        String(item.kw).includes(q) ||
+        (item.priorInvNo && item.priorInvNo.toLowerCase().includes(q))
+    );
+  }, [clientAllProjectsForPicker, projectPickerSearch]);
+
+  const handleAddExistingProject = (projItem: {
+    id: string;
+    projectName: string;
+    scope: string;
+    kw: number;
+    evaluatedFullCost: number;
+    isAdded: boolean;
+  }) => {
+    if (projItem.isAdded) {
+      showToast(`"${projItem.projectName}" is already added to this invoice`, 'info');
+      return;
+    }
+    const newRow: InvoiceRow = {
+      id: uid('row'),
+      desc: projItem.projectName,
+      scope: projItem.scope,
+      kw: projItem.kw,
+      charge: roundCurrency(projItem.evaluatedFullCost),
+      projectId: projItem.id
+    };
+    const updatedRows = [...currentInvoice.rows, newRow];
+    const nextTotals = calculateInvoiceTotals(
+      updatedRows,
+      currentInvoice.sgst,
+      currentInvoice.cgst,
+      currentInvoice.igst,
+      currentInvoice.advance
+    );
+    setCurrentInvoice({
+      ...currentInvoice,
+      rows: updatedRows,
+      totals: nextTotals
+    });
+    setIsDirty(true);
+    setIsProjectPickerOpen(false);
+    setProjectPickerSearch('');
+    showToast(
+      `Added "${projItem.projectName}" (${fmtINR(newRow.charge)}) ✓`,
+      'success'
+    );
+  };
   const handleSelectClient = (clientId: string) => {
+    setIsProjectPickerOpen(false);
+    setProjectPickerSearch('');
     if (!clientId) {
       const emptyRows: InvoiceRow[] = [];
       const nextTotals = calculateInvoiceTotals(
@@ -1574,10 +1836,37 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
     const shouldForkNewId = !currentInvoice._isNew;
     const freshId = shouldForkNewId ? uid('inv') : currentInvoice.id;
 
+    // Auto-switch bank & invoice number sequence between GST (IN-SRD-YYYY-XX) and Non-GST (BILL-SRD-YYYY-XX)
+    const targetBank = hasGSTIN
+      ? (companySettings.gstBank || companySettings.bank)
+      : (companySettings.nonGstBank || companySettings.bank);
+    const effectiveBank = {
+      name: (targetBank?.name || '').trim(),
+      acc: (targetBank?.acc || '').trim(),
+      accName: (targetBank?.accName || '').trim(),
+      ifsc: (targetBank?.ifsc || '').toUpperCase().trim(),
+      upi: (targetBank?.upi || '').trim(),
+      branch: (targetBank?.branch || '').trim()
+    };
+
+    const activeYear = currentInvoice.invDate?.slice(0, 4) || String(new Date().getFullYear());
+    const rawTargetInvNo = hasGSTIN
+      ? (settings.nextGstInvNo || settings.nextInvNo || `IN-SRD-${activeYear}-01`)
+      : (settings.nextNonGstInvNo || `BILL-SRD-${activeYear}-01`);
+    const nextInvNo = resolveNextInvoiceNumberForYear(rawTargetInvNo, hasGSTIN, currentInvoice.invDate, invoices);
+
+    const resolvedSalesPersonEmail = String(
+      found.salesPersonEmail || found.salesEmail || found.registeredBy || ''
+    ).trim().toLowerCase();
+
     const nextInvoiceState: InvoiceData = {
       ...currentInvoice,
       id: freshId,
       _isNew: shouldForkNewId ? true : currentInvoice._isNew,
+      isGstInvoice: hasGSTIN,
+      invNo: nextInvNo,
+      bank: effectiveBank,
+      salesPersonEmail: resolvedSalesPersonEmail,
       clientId: found.id || clientId,
       client: {
         name: companyName,
@@ -1594,7 +1883,10 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
 
     setCurrentInvoice(nextInvoiceState);
     setIsDirty(true);
-    showToast(`Selected ${companyName || 'client'} • ${gstRule.ruleLabel}`, 'info');
+    showToast(
+      `Selected ${companyName || 'client'} • ${hasGSTIN ? gstRule.ruleLabel : 'Non-GST Bill'} (${nextInvNo})`,
+      'info'
+    );
 
     if (billingMonth && (found.id || clientId)) {
       autoMapProjectsForClientAndMonth(found.id || clientId, billingMonth, nextInvoiceState);
@@ -1605,6 +1897,8 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
   const handleBillingMonthChange = (newMonth: string) => {
     hasUserSelectedMonthRef.current = true;
     setBillingMonth(newMonth);
+    setIsProjectPickerOpen(false);
+    setProjectPickerSearch('');
     const emptyRows: InvoiceRow[] = [];
     const nextTotals = calculateInvoiceTotals(
       emptyRows,
@@ -1839,7 +2133,7 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
               </div>
             </div>
             <div className="w-full h-72 min-h-[280px] min-w-0 pt-2">
-              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={260}>
+              <ResponsiveContainer width="100%" height={270} initialDimension={{ width: 600, height: 270 }}>
                 <ComposedChart data={billingChartData} margin={{ top: 15, right: 15, left: -10, bottom: 0 }}>
                   <defs>
                     <linearGradient id="billingGoldGradient" x1="0" y1="0" x2="0" y2="1">
@@ -2034,8 +2328,24 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                   setIsSavingDraft(true);
                   try {
                     const prevInvNo = currentInvoice.invNo;
+                    const matchedSaveClient = currentInvoice.clientId
+                      ? clientLookupMaps.byId.get(String(currentInvoice.clientId))
+                      : currentInvoice.client?.name
+                      ? clientLookupMaps.byLowerName.get(currentInvoice.client.name.trim().toLowerCase())
+                      : undefined;
+                    const resolvedSaveSalesEmail = String(
+                      currentInvoice.salesPersonEmail ||
+                        matchedSaveClient?.salesPersonEmail ||
+                        matchedSaveClient?.salesEmail ||
+                        matchedSaveClient?.registeredBy ||
+                        ''
+                    ).trim().toLowerCase();
+                    const invoiceToSave: InvoiceData = {
+                      ...currentInvoice,
+                      salesPersonEmail: resolvedSaveSalesEmail
+                    };
                     const saved = await withTimeout(
-                      saveCurrentDraft(currentInvoice),
+                      saveCurrentDraft(invoiceToSave),
                       20000,
                       'Saving draft timed out. Please check your connection and try again.'
                     );
@@ -2098,7 +2408,17 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                   type="date"
                   value={currentInvoice.invDate}
                   onChange={(e) => {
-                    setCurrentInvoice({ ...currentInvoice, invDate: e.target.value });
+                    const nextDate = e.target.value;
+                    let nextInvNo = currentInvoice.invNo;
+                    if (currentInvoice._isNew && nextDate) {
+                      const isGst = typeof currentInvoice.isGstInvoice === 'boolean' ? currentInvoice.isGstInvoice : applyGST;
+                      const nextYear = nextDate.slice(0, 4);
+                      const rawBase = isGst
+                        ? (settings.nextGstInvNo || settings.nextInvNo || `IN-SRD-${nextYear}-01`)
+                        : (settings.nextNonGstInvNo || `BILL-SRD-${nextYear}-01`);
+                      nextInvNo = resolveNextInvoiceNumberForYear(rawBase, isGst, nextDate, invoices);
+                    }
+                    setCurrentInvoice({ ...currentInvoice, invDate: nextDate, invNo: nextInvNo });
                     setIsDirty(true);
                   }}
                   className="w-full bg-gray-50 dark:bg-[#181818] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white focus:border-[#D4AF37]"
@@ -2230,7 +2550,7 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                       }
                       options={filteredClientsForMonth.map((c) => ({
                         value: c.id,
-                        label: `${c.name} (${c.projectCountInMonth} ${c.projectCountInMonth === 1 ? 'Project' : 'Projects'})`
+                        label: `${c.name} (${c.unbilledCountInMonth} unbilled)`
                       }))}
                       searchPlaceholder="Search saved client..."
                       clearable
@@ -2239,7 +2559,9 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
 
                   {filteredClientsForMonth.length === 0 && (
                     <div className="p-3 rounded-lg bg-gray-50 dark:bg-[#141414] border border-dashed border-gray-300 dark:border-[#333333] text-xs text-gray-500 text-center">
-                      No engineering projects found for {formatMonthDisplay(billingMonth)}. Please choose another month in Step 1.
+                      {projectsInSelectedMonth.length > 0
+                        ? `All projects in ${formatMonthDisplay(billingMonth)} are already billed. Please choose another month in Step 1.`
+                        : `No engineering projects found for ${formatMonthDisplay(billingMonth)}. Please choose another month in Step 1.`}
                     </div>
                   )}
 
@@ -2515,13 +2837,127 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                   </div>
                 )}
 
-                <button
-                  onClick={handleAddLineItem}
-                  className="w-full mt-3 py-2 border border-dashed border-[#D4AF37]/50 rounded-lg text-xs font-semibold text-[#D4AF37] hover:bg-[#D4AF37]/10 flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Line Item</span>
-                </button>
+                <div className="mt-3 flex flex-col sm:flex-row gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleAddLineItem}
+                    className="flex-1 py-2 border border-dashed border-[#D4AF37]/50 rounded-lg text-xs font-semibold text-[#D4AF37] hover:bg-[#D4AF37]/10 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Line Item</span>
+                  </button>
+
+                  <div ref={projectPickerRef} className="relative flex-1">
+                    <button
+                      type="button"
+                      onClick={() => setIsProjectPickerOpen((prev) => !prev)}
+                      className="w-full py-2 border border-dashed border-blue-500/50 rounded-lg text-xs font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add Project</span>
+                      <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isProjectPickerOpen ? 'rotate-180' : ''}`} />
+                    </button>
+
+                    {isProjectPickerOpen && (
+                      <div className="absolute right-0 bottom-full mb-2 w-full sm:w-[460px] max-w-[calc(100vw-2rem)] bg-white dark:bg-[#181818] border border-gray-200 dark:border-[#333333] rounded-xl shadow-2xl z-50 overflow-hidden">
+                        <div className="p-2.5 border-b border-gray-200 dark:border-[#2A2A2A]">
+                          <div className="flex items-center gap-2 bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-2.5 py-1.5">
+                            <Search className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+                            <input
+                              type="text"
+                              autoFocus
+                              value={projectPickerSearch}
+                              onChange={(e) => setProjectPickerSearch(e.target.value)}
+                              placeholder="Search client projects (name, scope, date, kW)..."
+                              className="w-full bg-transparent text-xs text-gray-900 dark:text-white placeholder:text-gray-400 focus:outline-none"
+                            />
+                            {projectPickerSearch && (
+                              <button
+                                type="button"
+                                onClick={() => setProjectPickerSearch('')}
+                                className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="max-h-72 overflow-y-auto divide-y divide-gray-100 dark:divide-[#262626]">
+                          {!currentInvoice.clientId && !currentInvoice.client?.name ? (
+                            <div className="p-4 text-center text-xs text-gray-500 dark:text-gray-400">
+                              Select a client in Step 2 first to browse their projects.
+                            </div>
+                          ) : filteredPickerProjects.length === 0 ? (
+                            <div className="p-4 text-center text-xs text-gray-500 dark:text-gray-400">
+                              {clientAllProjectsForPicker.length === 0
+                                ? 'No projects found for this client across any month.'
+                                : 'No projects match your search.'}
+                            </div>
+                          ) : (
+                            filteredPickerProjects.map((item) => (
+                              <button
+                                key={item.id}
+                                type="button"
+                                disabled={item.isAdded}
+                                onClick={() => handleAddExistingProject(item)}
+                                className={`w-full text-left px-3 py-2.5 transition-colors ${
+                                  item.isAdded
+                                    ? 'bg-gray-50 dark:bg-[#1E1E1E]/60 opacity-60 cursor-not-allowed'
+                                    : 'hover:bg-[#D4AF37]/10 cursor-pointer'
+                                }`}
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span className="text-xs font-semibold text-gray-900 dark:text-white truncate">
+                                        {item.projectName}
+                                      </span>
+                                      {item.isAdded ? (
+                                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide bg-blue-500/15 text-blue-600 dark:text-blue-400 border border-blue-500/30">
+                                          Already Added
+                                        </span>
+                                      ) : item.isAlreadyBilled ? (
+                                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-500/30">
+                                          Already Billed
+                                        </span>
+                                      ) : (
+                                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30">
+                                          Unbilled
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-2 text-[10px] text-gray-500 dark:text-gray-400 mt-0.5 flex-wrap">
+                                      {item.displayDate && <span>{item.displayDate}</span>}
+                                      <span>•</span>
+                                      <span>{item.scope}</span>
+                                      <span>•</span>
+                                      <span className="font-mono">{item.kw} kW</span>
+                                      {item.priorInvNo && (
+                                        <>
+                                          <span>•</span>
+                                          <span className="text-amber-600 dark:text-amber-400 font-mono">
+                                            #{item.priorInvNo}
+                                          </span>
+                                        </>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <div className="text-right shrink-0">
+                                    <div className="text-xs font-mono font-bold text-gray-900 dark:text-white">
+                                      {fmtINR(item.evaluatedFullCost)}
+                                    </div>
+                                    <div className="text-[9px] text-gray-400 uppercase">Calc Cost</div>
+                                  </div>
+                                </div>
+                              </button>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
               </div>
             </div>
 
