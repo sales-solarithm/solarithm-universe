@@ -66,8 +66,7 @@ import {
   determineClientGSTRule,
   ClientGSTRule,
   compareInvoicesDateDesc,
-  isInvoiceGST,
-  resolveNextInvoiceNumberForYear
+  isInvoiceGST
 } from '@/src/lib/invoicePdfEngine';
 import { collection, onSnapshot } from 'firebase/firestore';
 import { db } from '@/src/lib/firebase';
@@ -992,11 +991,9 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
         nextInvNo.startsWith('BILL-');
 
       if (isDefaultSequence) {
-        const activeYear = currentInvoice.invDate?.slice(0, 4) || String(new Date().getFullYear());
-        const rawNext = enabled
-          ? (settings.nextGstInvNo || settings.nextInvNo || `IN-SRD-${activeYear}-01`)
-          : (settings.nextNonGstInvNo || `BILL-SRD-${activeYear}-01`);
-        nextInvNo = resolveNextInvoiceNumberForYear(rawNext, enabled, currentInvoice.invDate, invoices);
+        nextInvNo = enabled
+          ? (settings.nextGstInvNo || settings.nextInvNo || 'IN-SRD-2026-38')
+          : (settings.nextNonGstInvNo || 'BILL-SRD-2026-01');
       }
     }
 
@@ -1836,7 +1833,7 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
     const shouldForkNewId = !currentInvoice._isNew;
     const freshId = shouldForkNewId ? uid('inv') : currentInvoice.id;
 
-    // Auto-switch bank & invoice number sequence between GST (IN-SRD-YYYY-XX) and Non-GST (BILL-SRD-YYYY-XX)
+    // Auto-switch bank & invoice number sequence between GST (IN-SRD-2026-xx) and Non-GST (BILL-SRD-2026-xx)
     const targetBank = hasGSTIN
       ? (companySettings.gstBank || companySettings.bank)
       : (companySettings.nonGstBank || companySettings.bank);
@@ -1849,11 +1846,9 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
       branch: (targetBank?.branch || '').trim()
     };
 
-    const activeYear = currentInvoice.invDate?.slice(0, 4) || String(new Date().getFullYear());
-    const rawTargetInvNo = hasGSTIN
-      ? (settings.nextGstInvNo || settings.nextInvNo || `IN-SRD-${activeYear}-01`)
-      : (settings.nextNonGstInvNo || `BILL-SRD-${activeYear}-01`);
-    const nextInvNo = resolveNextInvoiceNumberForYear(rawTargetInvNo, hasGSTIN, currentInvoice.invDate, invoices);
+    const nextInvNo = hasGSTIN
+      ? (settings.nextGstInvNo || settings.nextInvNo || 'IN-SRD-2026-38')
+      : (settings.nextNonGstInvNo || 'BILL-SRD-2026-01');
 
     const resolvedSalesPersonEmail = String(
       found.salesPersonEmail || found.salesEmail || found.registeredBy || ''
@@ -2408,17 +2403,7 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                   type="date"
                   value={currentInvoice.invDate}
                   onChange={(e) => {
-                    const nextDate = e.target.value;
-                    let nextInvNo = currentInvoice.invNo;
-                    if (currentInvoice._isNew && nextDate) {
-                      const isGst = typeof currentInvoice.isGstInvoice === 'boolean' ? currentInvoice.isGstInvoice : applyGST;
-                      const nextYear = nextDate.slice(0, 4);
-                      const rawBase = isGst
-                        ? (settings.nextGstInvNo || settings.nextInvNo || `IN-SRD-${nextYear}-01`)
-                        : (settings.nextNonGstInvNo || `BILL-SRD-${nextYear}-01`);
-                      nextInvNo = resolveNextInvoiceNumberForYear(rawBase, isGst, nextDate, invoices);
-                    }
-                    setCurrentInvoice({ ...currentInvoice, invDate: nextDate, invNo: nextInvNo });
+                    setCurrentInvoice({ ...currentInvoice, invDate: e.target.value });
                     setIsDirty(true);
                   }}
                   className="w-full bg-gray-50 dark:bg-[#181818] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white focus:border-[#D4AF37]"
@@ -3430,11 +3415,13 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
             <div className="mt-6 flex justify-end">
               <button
                 onClick={async () => {
+                  const nextGst = String(settingsForm.nextGstInvNo || settingsForm.nextInvNo || '').trim();
+                  const nextNonGst = String(settingsForm.nextNonGstInvNo || '').trim();
                   const toSave: InvoiceSettings = {
                     ...settingsForm,
-                    nextInvNo: settingsForm.nextGstInvNo || settingsForm.nextInvNo,
-                    nextGstInvNo: settingsForm.nextGstInvNo || settingsForm.nextInvNo,
-                    nextNonGstInvNo: settingsForm.nextNonGstInvNo
+                    nextInvNo: nextGst,
+                    nextGstInvNo: nextGst,
+                    nextNonGstInvNo: nextNonGst
                   };
                   try {
                     await saveSettings(toSave);

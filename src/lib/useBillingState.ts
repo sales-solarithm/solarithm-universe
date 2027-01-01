@@ -24,7 +24,6 @@ import {
   uid,
   calculateInvoiceTotals,
   generateNextInvoiceNumber,
-  resolveNextInvoiceNumberForYear,
   extractInvoiceSequenceNumber,
   compareInvoicesDateDesc,
   isInvoiceGST,
@@ -55,10 +54,9 @@ export function blankInvoice(
   };
 
   const invDateStr = todayISO();
-  const rawInvNo = isGst
-    ? (settings.nextGstInvNo || settings.nextInvNo || `IN-SRD-${invDateStr.slice(0, 4)}-01`)
-    : (settings.nextNonGstInvNo || `BILL-SRD-${invDateStr.slice(0, 4)}-01`);
-  const invNo = resolveNextInvoiceNumberForYear(rawInvNo, isGst, invDateStr, billingStoreSnapshot?.invoices);
+  const invNo = isGst
+    ? (settings.nextGstInvNo || settings.nextInvNo || 'IN-SRD-2026-38')
+    : (settings.nextNonGstInvNo || 'BILL-SRD-2026-01');
 
   return {
     id: uid('inv'),
@@ -119,39 +117,47 @@ function getInitialInvoices(): InvoiceData[] {
   return [];
 }
 
+function computeHighestSeriesNext(
+  invoicesList: InvoiceData[],
+  targetPrefix: string,
+  fallbackNextInvNo: string
+): string {
+  const upperPrefix = targetPrefix.toUpperCase();
+  let highestSeq = 0;
+  let highestInvNo = '';
+
+  for (const inv of invoicesList) {
+    const rawNo = typeof inv?.invNo === 'string' ? inv.invNo.trim() : '';
+    if (!rawNo || !rawNo.toUpperCase().startsWith(upperPrefix)) continue;
+    const seq = extractInvoiceSequenceNumber(rawNo);
+    if (seq > highestSeq) {
+      highestSeq = seq;
+      highestInvNo = rawNo;
+    }
+  }
+
+  if (highestInvNo) {
+    return generateNextInvoiceNumber(highestInvNo);
+  }
+  return fallbackNextInvNo;
+}
+
 function computeMaxSequenceNext(
   invoicesList: InvoiceData[],
   isGstStream: boolean,
   fallbackNextInvNo: string
 ): string {
-  const activeYear = new Date().getFullYear();
-  const targetPrefix = isGstStream ? `IN-SRD-${activeYear}-` : `BILL-SRD-${activeYear}-`;
-  const candidates = invoicesList
-    .filter(
-      (inv) =>
-        isInvoiceGST(inv) === isGstStream &&
-        typeof inv.invNo === 'string' &&
-        inv.invNo.trim().toUpperCase().startsWith(targetPrefix)
-    )
-    .map((inv) => ({
-      invNo: inv.invNo.trim(),
-      seq: extractInvoiceSequenceNumber(inv.invNo)
-    }))
-    .filter((x) => x.seq > 0);
-
-  let highestNext = resolveNextInvoiceNumberForYear(fallbackNextInvNo, isGstStream, activeYear, invoicesList);
-  let highestSeq = extractInvoiceSequenceNumber(highestNext);
-
-  for (const item of candidates) {
-    const nextFromInv = generateNextInvoiceNumber(item.invNo, activeYear, invoicesList);
-    const nextSeq = extractInvoiceSequenceNumber(nextFromInv);
-    if (nextSeq > highestSeq) {
-      highestSeq = nextSeq;
-      highestNext = nextFromInv;
-    }
+  const targetPrefix = isGstStream ? 'IN-SRD-2026-' : 'BILL-SRD-2026-';
+  const fromSeries = computeHighestSeriesNext(invoicesList, targetPrefix, fallbackNextInvNo);
+  const fromSeriesSeq = extractInvoiceSequenceNumber(fromSeries);
+  const fallbackSeq = extractInvoiceSequenceNumber(fallbackNextInvNo);
+  if (
+    fallbackNextInvNo.toUpperCase().startsWith(targetPrefix) &&
+    fallbackSeq > fromSeriesSeq
+  ) {
+    return fallbackNextInvNo;
   }
-
-  return highestNext;
+  return fromSeries;
 }
 
 /**
@@ -234,6 +240,7 @@ let billingCurrentUid: string | null = null;
 let billingSettingsExists: boolean | null = null;
 let invoicesLoadedFromFirestore = false;
 let hasAttemptedSeed = false;
+let hasAttemptedRolloverRepair = false;
 
 function notifyBillingSubscribers() {
   billingStoreSubscribers.forEach((cb) => {
@@ -289,6 +296,58 @@ async function trySeedBillingSettingsOnce(firestoreInvoices: InvoiceData[]) {
   }
 }
 
+async function tryRepairRolledOverCountersOnce(firestoreInvoices: InvoiceData[]) {
+  if (!db) return;
+  if (hasAttemptedRolloverRepair) return;
+  if (billingSettingsExists !== true) return;
+  if (!invoicesLoadedFromFirestore) return;
+
+  const cur = billingStoreSnapshot.settings;
+  const gstVal = String(cur.nextGstInvNo || '').trim();
+  const legacyInvVal = String(cur.nextInvNo || '').trim();
+  const nonGstVal = String(cur.nextNonGstInvNo || '').trim();
+
+  const gstRolledOver = /^IN-SRD-2027-/i.test(gstVal) || /^IN-SRD-2027-/i.test(legacyInvVal);
+  const nonGstRolledOver = /^BILL-SRD-2027-/i.test(nonGstVal);
+
+  hasAttemptedRolloverRepair = true;
+  if (!gstRolledOver && !nonGstRolledOver) return;
+
+  const settingsPatch: Record<string, string> = {
+    updatedAt: new Date().toISOString()
+  };
+  let nextSettings: InvoiceSettings = { ...cur };
+
+  if (gstRolledOver) {
+    const restoredGst = computeHighestSeriesNext(firestoreInvoices, 'IN-SRD-2026-', 'IN-SRD-2026-01');
+    settingsPatch.nextGstInvNo = restoredGst;
+    settingsPatch.nextInvNo = restoredGst;
+    nextSettings = {
+      ...nextSettings,
+      nextGstInvNo: restoredGst,
+      nextInvNo: restoredGst
+    };
+  }
+
+  if (nonGstRolledOver) {
+    const restoredNonGst = computeHighestSeriesNext(firestoreInvoices, 'BILL-SRD-2026-', 'BILL-SRD-2026-01');
+    settingsPatch.nextNonGstInvNo = restoredNonGst;
+    nextSettings = {
+      ...nextSettings,
+      nextNonGstInvNo: restoredNonGst
+    };
+  }
+
+  try {
+    await setDoc(doc(db, 'metadata', 'billingSettings'), sanitizeFirestorePayload(settingsPatch), { merge: true });
+    updateBillingStore({ settings: nextSettings });
+    console.info('[useBillingState] Reset rolled-over 2027 counter(s) back to continuous 2026 series:', settingsPatch);
+  } catch (err) {
+    console.warn('[useBillingState] Failed resetting rolled-over counters in /metadata/billingSettings:', err);
+    hasAttemptedRolloverRepair = false;
+  }
+}
+
 function detachBillingFirestoreListeners() {
   if (billingSafetyTimer) {
     clearTimeout(billingSafetyTimer);
@@ -336,6 +395,9 @@ function attachBillingFirestoreListeners() {
             nextNonGstInvNo: nextNonGst
           };
           updateBillingStore({ settings: merged });
+          if (invoicesLoadedFromFirestore) {
+            void tryRepairRolledOverCountersOnce(billingStoreSnapshot.invoices);
+          }
         } else {
           billingSettingsExists = false;
           if (invoicesLoadedFromFirestore) {
@@ -373,6 +435,8 @@ function attachBillingFirestoreListeners() {
 
         if (billingSettingsExists === false) {
           void trySeedBillingSettingsOnce(sortedInvoices);
+        } else if (billingSettingsExists === true) {
+          void tryRepairRolledOverCountersOnce(sortedInvoices);
         }
       },
       (err) => {
@@ -407,6 +471,7 @@ function subscribeBillingStore(listener: () => void): () => void {
           billingSettingsExists = null;
           invoicesLoadedFromFirestore = false;
           hasAttemptedSeed = false;
+          hasAttemptedRolloverRepair = false;
           detachBillingFirestoreListeners();
           updateBillingStore({ settings: getInitialSettings(), invoices: [], isLoaded: false });
           return;
@@ -469,22 +534,21 @@ export function useBillingState() {
     return subscribeBillingStore(sync);
   }, []);
 
-  // Auto-refresh untouched new drafts when another owner advances nextGstInvNo / nextNonGstInvNo
+  // Auto-refresh untouched new drafts when nextGstInvNo / nextNonGstInvNo changes
   useEffect(() => {
     setCurrentInvoice((prev) => {
       if (!prev._isNew || isDirty) return prev;
       const isGst = typeof prev.isGstInvoice === 'boolean' ? prev.isGstInvoice : isInvoiceGST(prev);
-      const rawLatestInvNo = isGst
+      const latestInvNo = isGst
         ? (settings.nextGstInvNo || settings.nextInvNo || prev.invNo)
         : (settings.nextNonGstInvNo || prev.invNo);
-      const latestInvNo = resolveNextInvoiceNumberForYear(rawLatestInvNo, isGst, prev.invDate, invoices);
       if (!latestInvNo || prev.invNo === latestInvNo) return prev;
       return {
         ...prev,
         invNo: latestInvNo
       };
     });
-  }, [settings.nextGstInvNo, settings.nextNonGstInvNo, settings.nextInvNo, isDirty, invoices]);
+  }, [settings.nextGstInvNo, settings.nextNonGstInvNo, settings.nextInvNo, isDirty]);
 
   // Sync with global company settings updates
   useEffect(() => {
@@ -519,10 +583,13 @@ export function useBillingState() {
   }, []);
 
   const saveSettings = useCallback(async (newSettings: InvoiceSettings) => {
+    const nextGst = String(newSettings.nextGstInvNo || newSettings.nextInvNo || '').trim();
+    const nextNonGst = String(newSettings.nextNonGstInvNo || '').trim();
     const normalizedSettings: InvoiceSettings = {
       ...newSettings,
-      nextInvNo: newSettings.nextGstInvNo || newSettings.nextInvNo,
-      nextGstInvNo: newSettings.nextGstInvNo || newSettings.nextInvNo
+      nextInvNo: nextGst,
+      nextGstInvNo: nextGst,
+      nextNonGstInvNo: nextNonGst
     };
 
     if (db) {
@@ -688,22 +755,17 @@ export function useBillingState() {
             const submittedMatchedLive = norm(submittedNo) === norm(liveCounter);
             const isSubmittedTaken = !submittedNo || takenInvNos.has(norm(submittedNo));
 
-            let assignedInvNo = resolveNextInvoiceNumberForYear(
-              submittedNo || liveCounter,
-              isGst,
-              baseData.invDate,
-              currentList
-            );
+            let assignedInvNo = submittedNo || liveCounter;
             if (
               isSubmittedTaken ||
               (submittedMatchedLocal && norm(liveCounter) !== norm(localCounterAtStart))
             ) {
-              assignedInvNo = resolveNextInvoiceNumberForYear(liveCounter, isGst, baseData.invDate, currentList);
+              assignedInvNo = liveCounter;
             }
 
             let guard = 0;
             while (takenInvNos.has(norm(assignedInvNo)) && guard < 200) {
-              assignedInvNo = generateNextInvoiceNumber(assignedInvNo, baseData.invDate, currentList);
+              assignedInvNo = generateNextInvoiceNumber(assignedInvNo);
               guard++;
             }
 
@@ -720,7 +782,7 @@ export function useBillingState() {
 
             tx.set(invoiceDocRef, invoicePayload, { merge: true });
 
-            const nextCounterValue = generateNextInvoiceNumber(assignedInvNo, baseData.invDate, currentList);
+            const nextCounterValue = generateNextInvoiceNumber(assignedInvNo);
             const shouldIncrementCounter =
               norm(assignedInvNo) === norm(liveCounter) ||
               submittedMatchedLive ||
@@ -797,11 +859,11 @@ export function useBillingState() {
           if (isGst) {
             const currentGstCounter = curSettings.nextGstInvNo || curSettings.nextInvNo;
             if (localPayload.invNo === currentGstCounter) {
-              const nextGst = generateNextInvoiceNumber(localPayload.invNo, baseData.invDate, currentList);
+              const nextGst = generateNextInvoiceNumber(localPayload.invNo);
               updatedSettingsSnapshot = { ...curSettings, nextGstInvNo: nextGst, nextInvNo: nextGst };
             }
           } else if (localPayload.invNo === curSettings.nextNonGstInvNo) {
-            const nextNonGst = generateNextInvoiceNumber(localPayload.invNo, baseData.invDate, currentList);
+            const nextNonGst = generateNextInvoiceNumber(localPayload.invNo);
             updatedSettingsSnapshot = { ...curSettings, nextNonGstInvNo: nextNonGst };
           }
         }
