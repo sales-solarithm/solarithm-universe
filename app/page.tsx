@@ -7,10 +7,16 @@ import {
   doc, 
   updateDoc, 
   deleteDoc, 
-  addDoc
+  addDoc,
+  query,
+  where,
+  or,
+  limit
 } from 'firebase/firestore';
 import { auth, db } from '@/src/lib/firebase';
 import { useOwnerAuth, OwnerProfile } from '@/src/context/OwnerAuthContext';
+import { setTaxonomyOwnerMode } from '@/src/lib/taxonomyService';
+import { backfillStaffDirectoryFromEmployees } from '@/src/lib/userService';
 import { useTheme } from '@/src/context/ThemeContext';
 import OwnerLogin from '@/src/components/OwnerLogin';
 import { useInactivityLogout } from '@/src/hooks/useInactivityLogout';
@@ -37,7 +43,12 @@ import {
   AppWindow,
   Compass,
   Menu,
-  PhoneCall
+  PhoneCall,
+  ChevronDown,
+  ChevronRight,
+  UserCog,
+  Building2,
+  ClipboardCheck
 } from 'lucide-react';
 import { 
   COLLECTIONS, 
@@ -70,7 +81,7 @@ import ConsoleGlobalSearch from '@/src/components/ConsoleGlobalSearch';
 import OverviewDashboard from '@/src/components/OverviewDashboard';
 import { sanitizeFirestorePayload } from '@/src/lib/userService';
 import { useDataCache } from '@/src/components/DataCacheContext';
-import { useSharedInvoices } from '@/src/lib/useBillingState';
+import { useSharedInvoices, backfillInvoiceSalesPersonEmails } from '@/src/lib/useBillingState';
 import SearchableSelect from '@/src/components/SearchableSelect';
 import TabErrorBoundary from '@/src/components/TabErrorBoundary';
 
@@ -121,6 +132,10 @@ const ClientsTab = dynamic(() => import('@/src/components/ClientsTab'), {
   ssr: false,
   loading: () => <TabLoadingFallback />,
 });
+const SalesPendingInvoices = dynamic(() => import('@/src/components/SalesPendingInvoices'), {
+  ssr: false,
+  loading: () => <TabLoadingFallback />,
+});
 const AppLauncherTab = dynamic(() => import('@/src/components/AppLauncherTab'), {
   ssr: false,
   loading: () => <TabLoadingFallback />,
@@ -159,7 +174,7 @@ export default function DashboardPage() {
   } = useDataCache();
   const [activeTab, setActiveTab] = useState('Overview');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-  const [employeeTab, setEmployeeTab] = useState<'App Launcher' | 'Design Studio' | 'Commerce' | 'Reach' | 'Performance & Payouts' | 'Engineering Guidelines'>('App Launcher');
+  const [employeeTab, setEmployeeTab] = useState<'App Launcher' | 'Design Studio' | 'Commerce' | 'Reach' | 'Pending Invoices' | 'Performance & Payouts' | 'Engineering Guidelines'>('App Launcher');
   const [isEmployeeSidebarCollapsed, setIsEmployeeSidebarCollapsed] = useState(false);
   const [mobileEmployeeSidebarOpen, setMobileEmployeeSidebarOpen] = useState(false);
   const [commercialHubInitialSubTab, setCommercialHubInitialSubTab] = useState<string>('client-pricing');
@@ -195,8 +210,22 @@ export default function DashboardPage() {
   // Single shared authoritative /invoices listener across Universe & Billing
   const { invoices } = useSharedInvoices(authStatus === 'authorized' && portalMode === 'executive');
 
+  // Lightweight Owner-only backfill: stamp lowercase salesPersonEmail on existing invoices missing it
+  const hasBackfilledInvoiceSalesRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (authStatus !== 'authorized' || portalMode !== 'executive') {
+      hasBackfilledInvoiceSalesRef.current = false;
+      return;
+    }
+    if (hasBackfilledInvoiceSalesRef.current) return;
+    if (!invoices.length || !clients.length) return;
+    hasBackfilledInvoiceSalesRef.current = true;
+    void backfillInvoiceSalesPersonEmails(invoices, clients);
+  }, [authStatus, portalMode, invoices.length, clients.length, invoices, clients]);
+
   // Collapsible Ribbon Sidebar State (w-64 vs w-16)
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(false);
+  const [expandedSidebarGroups, setExpandedSidebarGroups] = useState<Record<string, boolean>>({});
 
   // Auto-collapse sidebar on screens between 768px and 1024px
   useEffect(() => {
@@ -311,12 +340,24 @@ export default function DashboardPage() {
   ]);
 
   useEffect(() => {
-    if (authStatus !== 'authorized') return;
+    if (authStatus !== 'authorized' || !portalMode) {
+      setTaxonomyOwnerMode(false);
+      return;
+    }
 
-    const needsStudioData = isExecutiveOwner || isDesignStaff || isSalesStaff;
-    setIsLoadingProjects(needsStudioData);
-    setIsLoadingClients(needsStudioData);
-    setIsLoadingUsers(needsStudioData);
+    const cleanUserEmail = String(executiveProfile?.email || '').toLowerCase().trim();
+    const isOwnerSession = portalMode === 'executive';
+    const isSalesEmployee = portalMode === 'employee' && isSalesStaff;
+    const isDesignerEmployee = portalMode === 'employee' && isDesignStaff && !isSalesStaff;
+
+    // Gate owner-only taxonomy listeners (/metadata/taxonomies, /pricingCategories, /pricingRules)
+    setTaxonomyOwnerMode(isOwnerSession);
+
+    const needsProjects = isOwnerSession || isSalesEmployee || isDesignerEmployee;
+    const needsClients = isOwnerSession || isSalesEmployee;
+    setIsLoadingProjects(needsProjects);
+    setIsLoadingClients(needsClients);
+    setIsLoadingUsers(true);
     const loadingSafetyTimer = setTimeout(() => {
       setIsLoadingProjects(false);
       setIsLoadingClients(false);
@@ -328,6 +369,7 @@ export default function DashboardPage() {
     let unsubscribePricing: (() => void) | undefined;
     let unsubscribeUsers: (() => void) | undefined;
     let unsubscribeEmployees: (() => void) | undefined;
+    let unsubscribeStaffDirectory: (() => void) | undefined;
     let unsubscribeProposals: (() => void) | undefined;
     let unsubscribeCommissions: (() => void) | undefined;
     let unsubscribeSalaryHistory: (() => void) | undefined;
@@ -379,13 +421,15 @@ export default function DashboardPage() {
         setCachedApps(list);
       }, (err) => console.warn("Firestore apps listener notice:", err));
 
-      // 2. Shared Design Studio & Executive collections (allowed by firestore.rules for isOwner() || isActiveEmployee())
-      if (needsStudioData) {
+      // ======================================================================
+      // BRANCH A: Executive Owner (Full Workspace, NO unused auditLogs listener)
+      // ======================================================================
+      if (isOwnerSession) {
         unsubscribeProjects = onSnapshot(collection(db, COLLECTIONS.PROJECTS), (snapshot) => {
-          const projectsData = snapshot.docs.map(doc => {
-            const data = doc.data();
+          const projectsData = snapshot.docs.map(docSnap => {
+            const data = docSnap.data();
             return {
-              id: doc.id,
+              id: docSnap.id,
               projectName: data[PROJECT_FIELDS.PROJECT_NAME] || data.projectName || 'Untitled',
               ...data
             };
@@ -399,10 +443,10 @@ export default function DashboardPage() {
         });
 
         unsubscribeClients = onSnapshot(collection(db, COLLECTIONS.CLIENTS), (snapshot) => {
-          const clientsData = snapshot.docs.map(doc => {
-            const data = doc.data();
+          const clientsData = snapshot.docs.map(docSnap => {
+            const data = docSnap.data();
             return {
-              id: doc.id,
+              id: docSnap.id,
               companyName: data[CLIENT_FIELDS.COMPANY_NAME] || data.companyName || 'Unknown Company',
               ...data
             };
@@ -416,13 +460,13 @@ export default function DashboardPage() {
         });
 
         unsubscribeChangeRequests = onSnapshot(collection(db, COLLECTIONS.CHANGE_REQUESTS), (snapshot) => {
-          const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+          const list = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
           setChangeRequests(list);
           setCachedChangeRequests(list);
         }, (err) => console.warn("Firestore changeRequests listener notice:", err));
 
         unsubscribeScopes = onSnapshot(collection(db, COLLECTIONS.SCOPES), (snapshot) => {
-          const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as any;
+          const list = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() })) as any;
           setCachedScopes(list);
         }, (err) => console.warn("Firestore scopes listener notice:", err));
 
@@ -498,40 +542,39 @@ export default function DashboardPage() {
           setCachedEmployees(mergedList as any);
         };
 
+        let hasTriggeredStaffDirBackfill = false;
         unsubscribeEmployees = onSnapshot(collection(db, COLLECTIONS.EMPLOYEES), (snapshot) => {
           employeesMap = {};
-          snapshot.docs.forEach(doc => {
-            employeesMap[doc.id] = { id: doc.id, ...doc.data() };
+          snapshot.docs.forEach(docSnap => {
+            employeesMap[docSnap.id] = { id: docSnap.id, ...docSnap.data() };
           });
           syncEmployeesAndUsers();
           setIsLoadingUsers(false);
+          if (!hasTriggeredStaffDirBackfill && snapshot.docs.length > 0) {
+            hasTriggeredStaffDirBackfill = true;
+            void backfillStaffDirectoryFromEmployees(db, Object.values(employeesMap));
+          }
         }, (err) => {
           console.warn("Firestore employees listener error:", err);
           setIsLoadingUsers(false);
         });
 
-        // `/users` list is strictly owner-only in firestore.rules
-        if (isExecutiveOwner) {
-          unsubscribeUsers = onSnapshot(collection(db, COLLECTIONS.USERS), (snapshot) => {
-            usersMap = {};
-            snapshot.docs.forEach(doc => {
-              usersMap[doc.id] = { id: doc.id, ...doc.data() };
-            });
-            syncEmployeesAndUsers();
-            setIsLoadingUsers(false);
-          }, (err) => {
-            console.warn("Firestore users listener error:", err);
-            setIsLoadingUsers(false);
+        unsubscribeUsers = onSnapshot(collection(db, COLLECTIONS.USERS), (snapshot) => {
+          usersMap = {};
+          snapshot.docs.forEach(docSnap => {
+            usersMap[docSnap.id] = { id: docSnap.id, ...docSnap.data() };
           });
-        }
-      }
+          syncEmployeesAndUsers();
+          setIsLoadingUsers(false);
+        }, (err) => {
+          console.warn("Firestore users listener error:", err);
+          setIsLoadingUsers(false);
+        });
 
-      // 3. Shared Commercial (Pricing Rules & Proposals) for Executive & Sales Staff
-      if (isExecutiveOwner || isSalesStaff) {
         unsubscribePricing = onSnapshot(collection(db, COLLECTIONS.PRICING_RULES), (snapshot) => {
-          const pricingData = snapshot.docs.map(doc => ({
-            id: doc.id,
-            ...doc.data()
+          const pricingData = snapshot.docs.map(docSnap => ({
+            id: docSnap.id,
+            ...docSnap.data()
           }));
           setPricingRules(pricingData);
           setCachedPricingRules(pricingData);
@@ -540,24 +583,20 @@ export default function DashboardPage() {
         });
 
         unsubscribeProposals = onSnapshot(collection(db, COLLECTIONS.PROPOSALS), (snapshot) => {
-          const proposalsData = snapshot.docs.map(doc => ({
-            id: doc.id,
-            ...doc.data()
+          const proposalsData = snapshot.docs.map(docSnap => ({
+            id: docSnap.id,
+            ...docSnap.data()
           }));
           setProposals(proposalsData);
           setCachedProposals(proposalsData as any);
         }, (err) => {
           console.warn("Firestore proposals listener error:", err);
         });
-      }
-
-      // 4. Executive-only Commercial Commission, Payroll, & Financial listeners (RBAC-gated)
-      if (isExecutiveOwner) {
 
         unsubscribeCommissions = onSnapshot(collection(db, 'commissionRules'), (snapshot) => {
-          const commissionsData = snapshot.docs.map(doc => ({
-            id: doc.id,
-            ...doc.data()
+          const commissionsData = snapshot.docs.map(docSnap => ({
+            id: docSnap.id,
+            ...docSnap.data()
           }));
           setCommissionRules(commissionsData);
           setCachedCommissionRules(commissionsData);
@@ -579,41 +618,227 @@ export default function DashboardPage() {
         };
 
         unsubscribeSalaryHistory = onSnapshot(collection(db, 'salaryHistory'), (snapshot) => {
-          slipsFromHistory = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+          slipsFromHistory = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
           syncSalaryRecords();
         }, (err) => {
           console.warn("Firestore salaryHistory listener error:", err);
         });
 
         unsubscribeSalarySlips = onSnapshot(collection(db, 'salarySlips'), (snapshot) => {
-          slipsFromSlips = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+          slipsFromSlips = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
           syncSalaryRecords();
         }, (err) => {
           console.warn("Firestore salarySlips listener notice:", err);
         });
 
         unsubscribeExpenses = onSnapshot(collection(db, 'expenses'), (snapshot) => {
-          const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+          const list = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
           setOperationalExpenses(list);
           setCachedOperationalExpenses(list);
         }, (err) => console.warn("Firestore expenses listener notice:", err));
 
         unsubscribeIncomes = onSnapshot(collection(db, 'incomes'), (snapshot) => {
-          const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+          const list = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
           setOperationalIncomes(list);
           setCachedOperationalIncomes(list);
         }, (err) => console.warn("Firestore incomes listener notice:", err));
 
         unsubscribePasswordApprovals = onSnapshot(collection(db, COLLECTIONS.APPROVALS), (snapshot) => {
-          const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+          const list = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
           setPasswordApprovals(list);
           setCachedPasswordApprovals(list);
         }, (err) => console.warn("Firestore approvals listener notice:", err));
 
         unsubscribeDepartments = onSnapshot(collection(db, COLLECTIONS.DEPARTMENTS), (snapshot) => {
-          const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as any;
+          const list = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() })) as any;
           setCachedDepartments(list);
         }, (err) => console.warn("Firestore departments listener notice:", err));
+      } else {
+        // ======================================================================
+        // BRANCH B: Non-Owner Employees (Strictly Scoped; Zero Owner Collections)
+        // ======================================================================
+        setPricingRules([]);
+        setCommissionRules([]);
+        setSalaryHistory([]);
+        setOperationalExpenses([]);
+        setOperationalIncomes([]);
+        setPasswordApprovals([]);
+
+        // Shared stripped staff directory (12 non-sensitive fields only) + own /employees record ONLY
+        let directoryDocs: any[] = [];
+        let selfEmpDocs: any[] = [];
+        const syncEmployeeScopedDirectory = () => {
+          const mergedByEmail = new Map<string, any>();
+          directoryDocs.forEach((d) => {
+            const em = String(d?.email || '').toLowerCase().trim();
+            if (em) {
+              mergedByEmail.set(em, {
+                id: d.id,
+                employeeId: d.employeeId || d.empId || d.id,
+                empId: d.empId || d.employeeId || d.id,
+                name: d.name || '',
+                email: em,
+                role: d.role || 'employee',
+                assignedRole: d.assignedRole || d.role || 'employee',
+                department: d.department || '',
+                designation: d.designation || '',
+                status: d.status || 'active',
+                active: d.active !== false,
+                updatedAt: d.updatedAt || ''
+              });
+            }
+          });
+          selfEmpDocs.forEach((emp) => {
+            const em = String(emp?.email || cleanUserEmail).toLowerCase().trim();
+            if (em) {
+              mergedByEmail.set(em, { ...(mergedByEmail.get(em) || {}), ...emp });
+            }
+          });
+          const resultList = Array.from(mergedByEmail.values());
+          setUsers(resultList);
+          setCachedEmployees(resultList as any);
+          setIsLoadingUsers(false);
+        };
+
+        if (cleanUserEmail) {
+          unsubscribeEmployees = onSnapshot(
+            query(collection(db, COLLECTIONS.EMPLOYEES), where('email', '==', cleanUserEmail), limit(1)),
+            (snapshot) => {
+              selfEmpDocs = snapshot.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }));
+              syncEmployeeScopedDirectory();
+            },
+            () => {
+              setIsLoadingUsers(false);
+            }
+          );
+        } else {
+          setIsLoadingUsers(false);
+        }
+
+        if (isSalesEmployee || isDesignerEmployee) {
+          unsubscribeStaffDirectory = onSnapshot(
+            collection(db, COLLECTIONS.STAFF_DIRECTORY),
+            (snapshot) => {
+              directoryDocs = snapshot.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }));
+              syncEmployeeScopedDirectory();
+            },
+            () => {}
+          );
+
+          unsubscribeScopes = onSnapshot(collection(db, COLLECTIONS.SCOPES), (snapshot) => {
+            const list = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() })) as any;
+            setCachedScopes(list);
+          }, () => {});
+        }
+
+        if (isSalesEmployee && cleanUserEmail) {
+          // Sales Employees: clients (own), projects (own), proposals, scopes, staffDirectory, own employee record
+          unsubscribeClients = onSnapshot(
+            query(
+              collection(db, COLLECTIONS.CLIENTS),
+              or(
+                where('salesPersonEmail', '==', cleanUserEmail),
+                where('registeredBy', '==', cleanUserEmail)
+              )
+            ),
+            (snapshot) => {
+              const clientsData = snapshot.docs.map(docSnap => {
+                const data = docSnap.data();
+                return {
+                  id: docSnap.id,
+                  companyName: data[CLIENT_FIELDS.COMPANY_NAME] || data.companyName || 'Unknown Company',
+                  ...data
+                };
+              });
+              setClients(clientsData);
+              setCachedClients(clientsData as any);
+              setIsLoadingClients(false);
+            },
+            () => {
+              setIsLoadingClients(false);
+            }
+          );
+
+          unsubscribeProjects = onSnapshot(
+            query(
+              collection(db, COLLECTIONS.PROJECTS),
+              where('salesPersonEmail', '==', cleanUserEmail)
+            ),
+            (snapshot) => {
+              const projectsData = snapshot.docs.map(docSnap => {
+                const data = docSnap.data();
+                return {
+                  id: docSnap.id,
+                  projectName: data[PROJECT_FIELDS.PROJECT_NAME] || data.projectName || 'Untitled',
+                  ...data
+                };
+              });
+              setProjects(projectsData);
+              setCachedProjects(projectsData);
+              setIsLoadingProjects(false);
+            },
+            () => {
+              setIsLoadingProjects(false);
+            }
+          );
+
+          unsubscribeProposals = onSnapshot(
+            collection(db, COLLECTIONS.PROPOSALS),
+            (snapshot) => {
+              const proposalsData = snapshot.docs.map(docSnap => ({
+                id: docSnap.id,
+                ...docSnap.data()
+              }));
+              setProposals(proposalsData);
+              setCachedProposals(proposalsData as any);
+            },
+            () => {}
+          );
+        } else if (isDesignerEmployee && cleanUserEmail) {
+          // Designers: assigned projects, scopes, own changeRequests, staffDirectory, own employee record
+          setClients([]);
+          setCachedClients([]);
+          setIsLoadingClients(false);
+
+          unsubscribeProjects = onSnapshot(
+            query(
+              collection(db, COLLECTIONS.PROJECTS),
+              where('designerEmail', '==', cleanUserEmail)
+            ),
+            (snapshot) => {
+              const projectsData = snapshot.docs.map(docSnap => {
+                const data = docSnap.data();
+                return {
+                  id: docSnap.id,
+                  projectName: data[PROJECT_FIELDS.PROJECT_NAME] || data.projectName || 'Untitled',
+                  ...data
+                };
+              });
+              setProjects(projectsData);
+              setCachedProjects(projectsData);
+              setIsLoadingProjects(false);
+            },
+            () => {
+              setIsLoadingProjects(false);
+            }
+          );
+
+          unsubscribeChangeRequests = onSnapshot(
+            query(
+              collection(db, COLLECTIONS.CHANGE_REQUESTS),
+              where('requestedBy', '==', cleanUserEmail)
+            ),
+            (snapshot) => {
+              const list = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
+              setChangeRequests(list);
+              setCachedChangeRequests(list);
+            },
+            () => {}
+          );
+        } else {
+          setIsLoadingProjects(false);
+          setIsLoadingClients(false);
+        }
       }
 
     } catch (err) {
@@ -627,6 +852,7 @@ export default function DashboardPage() {
       if (unsubscribePricing) unsubscribePricing();
       if (unsubscribeUsers) unsubscribeUsers();
       if (unsubscribeEmployees) unsubscribeEmployees();
+      if (unsubscribeStaffDirectory) unsubscribeStaffDirectory();
       if (unsubscribeProposals) unsubscribeProposals();
       if (unsubscribeCommissions) unsubscribeCommissions();
       if (unsubscribeSalaryHistory) unsubscribeSalaryHistory();
@@ -641,7 +867,8 @@ export default function DashboardPage() {
     };
   }, [
     authStatus,
-    isExecutiveOwner,
+    portalMode,
+    executiveProfile?.email,
     isDesignStaff,
     isSalesStaff,
     setCachedApps,
@@ -1235,21 +1462,94 @@ export default function DashboardPage() {
     return pClients + pDesigns + pCRs + pPasswords;
   }, [clients, projects, changeRequests, passwordApprovals]);
 
-  const stats = useMemo(() => [
-    { name: 'Overview', icon: LayoutGrid },
-    { name: 'Billing', icon: Receipt },
-    { name: 'Salary Studio', icon: Banknote },
-    { name: 'Projects', icon: FolderKanban },
-    { name: 'Design Studio', icon: Layers },
-    { name: 'Commerce', icon: Briefcase },
-    { name: 'Reach', icon: PhoneCall },
-    { name: 'App Launcher', icon: Compass },
-    { name: 'Commercial Hub', icon: Layers },
-    { name: 'Workforce Hub', icon: Users },
-    { name: 'Clients', icon: Briefcase },
-    { name: 'App Registry', icon: AppWindow },
-    { name: 'Approvals', icon: CheckSquare },
+  type OwnerNavLeaf = {
+    type: 'item';
+    name: string;
+    icon: React.ComponentType<{ className?: string }>;
+  };
+  type OwnerNavGroup = {
+    type: 'group';
+    id: 'employees' | 'hubs' | 'registrations';
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    children: {
+      name: string;
+      icon: React.ComponentType<{ className?: string }>;
+      hasApprovalsBadge?: boolean;
+    }[];
+  };
+
+  const ownerNavItems = useMemo<(OwnerNavLeaf | OwnerNavGroup)[]>(() => [
+    { type: 'item', name: 'Overview', icon: LayoutGrid },
+    { type: 'item', name: 'Billing', icon: Receipt },
+    { type: 'item', name: 'Salary Studio', icon: Banknote },
+    { type: 'item', name: 'Projects', icon: FolderKanban },
+    {
+      type: 'group',
+      id: 'employees',
+      label: 'Employees',
+      icon: UserCog,
+      children: [
+        { name: 'Design Studio', icon: Layers },
+        { name: 'Commerce', icon: Briefcase },
+      ],
+    },
+    { type: 'item', name: 'Reach', icon: PhoneCall },
+    { type: 'item', name: 'App Launcher', icon: Compass },
+    {
+      type: 'group',
+      id: 'hubs',
+      label: 'Hubs',
+      icon: Building2,
+      children: [
+        { name: 'Commercial Hub', icon: Layers },
+        { name: 'Workforce Hub', icon: Users },
+      ],
+    },
+    { type: 'item', name: 'Clients', icon: Briefcase },
+    {
+      type: 'group',
+      id: 'registrations',
+      label: 'Registrations',
+      icon: ClipboardCheck,
+      children: [
+        { name: 'Approvals', icon: CheckSquare, hasApprovalsBadge: true },
+        { name: 'App Registry', icon: AppWindow },
+      ],
+    },
   ], []);
+
+  const stats = useMemo(() => {
+    const flat: { name: string; icon: React.ComponentType<{ className?: string }> }[] = [];
+    for (const entry of ownerNavItems) {
+      if (entry.type === 'item') {
+        flat.push({ name: entry.name, icon: entry.icon });
+      } else {
+        for (const child of entry.children) {
+          flat.push({ name: child.name, icon: child.icon });
+        }
+      }
+    }
+    return flat;
+  }, [ownerNavItems]);
+
+  // Auto-open the parent sidebar group whenever a child tab becomes active (e.g. Bell icon -> Approvals)
+  useEffect(() => {
+    for (const entry of ownerNavItems) {
+      if (entry.type === 'group') {
+        const hasActiveChild = entry.children.some((c) => c.name === activeTab);
+        if (hasActiveChild) {
+          setExpandedSidebarGroups((prev) =>
+            prev[entry.id] ? prev : { ...prev, [entry.id]: true }
+          );
+        }
+      }
+    }
+  }, [activeTab, ownerNavItems]);
+
+  const toggleSidebarGroup = useCallback((groupId: string) => {
+    setExpandedSidebarGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
+  }, []);
 
   const navTargets = useMemo(() => [...stats.map((s) => s.name), 'Settings'], [stats]);
 
@@ -1427,6 +1727,7 @@ export default function DashboardPage() {
         ? [
             { name: 'Commerce' as const, icon: Briefcase, isComingSoon: false },
             { name: 'Reach' as const, icon: PhoneCall, isComingSoon: false },
+            { name: 'Pending Invoices' as const, icon: Receipt, isComingSoon: false },
           ]
         : []),
       { name: 'Performance & Payouts' as const, icon: Banknote, isComingSoon: true },
@@ -1697,6 +1998,10 @@ export default function DashboardPage() {
                 <TabErrorBoundary tabName="Reach" resetKey="Reach">
                   <ReachDashboard currentUser={reachCurrentUser} universeUsers={users} />
                 </TabErrorBoundary>
+              ) : employeeTab === 'Pending Invoices' && isSalesEmployee ? (
+                <TabErrorBoundary tabName="Pending Invoices" resetKey="Pending Invoices">
+                  <SalesPendingInvoices userEmail={executiveProfile?.email || ''} />
+                </TabErrorBoundary>
               ) : (
                 <div className="flex flex-col items-center justify-center min-h-[460px] text-center p-8 bg-white dark:bg-[#1E1E1E] rounded-2xl border border-gray-200 dark:border-[#333333] shadow-sm max-w-xl mx-auto my-8">
                   <div className="w-16 h-16 rounded-2xl bg-[#D4AF37]/10 border border-[#D4AF37]/30 flex items-center justify-center text-[#D4AF37] mb-5 shadow-sm">
@@ -1852,26 +2157,92 @@ export default function DashboardPage() {
               </button>
             </div>
             <nav className="flex-1 overflow-y-auto py-3 px-3 space-y-1">
-              {stats.map((item) => {
-                const isActive = item.name === 'Overview'
-                  ? (activeTab === 'Overview' || activeTab === 'Dashboard')
-                  : activeTab === item.name;
+              {ownerNavItems.map((entry) => {
+                if (entry.type === 'item') {
+                  const isActive = entry.name === 'Overview'
+                    ? (activeTab === 'Overview' || activeTab === 'Dashboard')
+                    : activeTab === entry.name;
+                  return (
+                    <button
+                      key={entry.name}
+                      type="button"
+                      onClick={() => {
+                        setActiveTab(entry.name);
+                        setMobileSidebarOpen(false);
+                      }}
+                      className={`flex items-center w-full px-3 py-2.5 rounded-lg font-medium text-xs transition-colors cursor-pointer ${
+                        isActive
+                          ? 'bg-gray-100 dark:bg-[#252525] text-gray-900 dark:text-white border-l-2 border-[#D4AF37] font-semibold'
+                          : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-[#252525]/60 hover:text-gray-900 dark:hover:text-white'
+                      }`}
+                    >
+                      <entry.icon className={`w-4 h-4 mr-3 shrink-0 ${isActive ? 'text-[#D4AF37]' : ''}`} />
+                      <span className="truncate">{entry.name}</span>
+                    </button>
+                  );
+                }
+
+                const isGroupExpanded = Boolean(expandedSidebarGroups[entry.id]);
+                const hasActiveChild = entry.children.some((c) => c.name === activeTab);
+                const groupHasApprovals = entry.children.some((c) => c.hasApprovalsBadge);
+
                 return (
-                  <button
-                    key={item.name}
-                    onClick={() => {
-                      setActiveTab(item.name);
-                      setMobileSidebarOpen(false);
-                    }}
-                    className={`flex items-center w-full px-3 py-2.5 rounded-lg font-medium text-xs transition-colors cursor-pointer ${
-                      isActive
-                        ? 'bg-gray-100 dark:bg-[#252525] text-gray-900 dark:text-white border-l-2 border-[#D4AF37] font-semibold'
-                        : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-[#252525]/60 hover:text-gray-900 dark:hover:text-white'
-                    }`}
-                  >
-                    <item.icon className={`w-4 h-4 mr-3 shrink-0 ${isActive ? 'text-[#D4AF37]' : ''}`} />
-                    <span className="truncate">{item.name}</span>
-                  </button>
+                  <div key={entry.id} className="space-y-0.5">
+                    <button
+                      type="button"
+                      onClick={() => toggleSidebarGroup(entry.id)}
+                      className={`flex items-center w-full px-3 py-2.5 rounded-lg font-medium text-xs transition-colors cursor-pointer ${
+                        hasActiveChild
+                          ? 'bg-gray-100/80 dark:bg-[#252525]/80 text-gray-900 dark:text-white font-semibold'
+                          : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-[#252525]/60 hover:text-gray-900 dark:hover:text-white'
+                      }`}
+                      aria-expanded={isGroupExpanded}
+                    >
+                      <entry.icon className={`w-4 h-4 mr-3 shrink-0 ${hasActiveChild ? 'text-[#D4AF37]' : ''}`} />
+                      <span className="truncate flex-1 text-left">{entry.label}</span>
+                      {groupHasApprovals && pendingApprovalsCount > 0 && (
+                        <span className="mr-1.5 px-1.5 py-0.5 rounded-full bg-amber-500 text-black text-[10px] font-bold leading-none tabular-nums">
+                          {pendingApprovalsCount > 99 ? '99+' : pendingApprovalsCount}
+                        </span>
+                      )}
+                      {isGroupExpanded ? (
+                        <ChevronDown className="w-3.5 h-3.5 shrink-0 text-gray-400" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5 shrink-0 text-gray-400" />
+                      )}
+                    </button>
+
+                    {isGroupExpanded && (
+                      <div className="ml-4 pl-2.5 border-l border-gray-200 dark:border-[#333333] space-y-0.5 py-0.5">
+                        {entry.children.map((child) => {
+                          const isChildActive = activeTab === child.name;
+                          return (
+                            <button
+                              key={child.name}
+                              type="button"
+                              onClick={() => {
+                                setActiveTab(child.name);
+                                setMobileSidebarOpen(false);
+                              }}
+                              className={`flex items-center w-full px-2.5 py-2 rounded-lg font-medium text-xs transition-colors cursor-pointer ${
+                                isChildActive
+                                  ? 'bg-gray-100 dark:bg-[#252525] text-gray-900 dark:text-white border-l-2 border-[#D4AF37] font-semibold'
+                                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-[#252525]/60 hover:text-gray-900 dark:hover:text-white'
+                              }`}
+                            >
+                              <child.icon className={`w-3.5 h-3.5 mr-2.5 shrink-0 ${isChildActive ? 'text-[#D4AF37]' : ''}`} />
+                              <span className="truncate flex-1 text-left">{child.name}</span>
+                              {child.hasApprovalsBadge && pendingApprovalsCount > 0 && (
+                                <span className="ml-1.5 px-1.5 py-0.5 rounded-full bg-amber-500 text-black text-[10px] font-bold leading-none tabular-nums">
+                                  {pendingApprovalsCount > 99 ? '99+' : pendingApprovalsCount}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </nav>
@@ -1899,52 +2270,181 @@ export default function DashboardPage() {
         {/* Desktop Sidebar (Collapsible: w-64 expanded vs w-16 ribbon) */}
         <aside
           className={`bg-white dark:bg-[#1E1E1E] border-r border-gray-200 dark:border-[#333333] hidden md:flex flex-col transition-all duration-200 shrink-0 select-none ${
-            isSidebarCollapsed ? 'w-16' : 'w-64'
+            isSidebarCollapsed ? 'w-16 relative z-30' : 'w-64'
           }`}
         >
-          <nav className="flex-1 overflow-y-auto py-4">
+          <nav className={`flex-1 py-4 ${isSidebarCollapsed ? 'overflow-visible' : 'overflow-y-auto'}`}>
             <ul className={`space-y-1.5 ${isSidebarCollapsed ? 'px-2' : 'px-3'}`}>
-              {stats.map((item) => {
-                const isActive = item.name === 'Overview'
-                  ? (activeTab === 'Overview' || activeTab === 'Dashboard')
-                  : activeTab === item.name;
+              {ownerNavItems.map((entry) => {
+                if (entry.type === 'item') {
+                  const isActive = entry.name === 'Overview'
+                    ? (activeTab === 'Overview' || activeTab === 'Dashboard')
+                    : activeTab === entry.name;
+
+                  if (isSidebarCollapsed) {
+                    return (
+                      <li key={entry.name} className="relative group">
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab(entry.name)}
+                          className={`flex items-center justify-center w-full p-2.5 rounded-xl font-medium text-xs transition-colors cursor-pointer ${
+                            isActive
+                              ? 'bg-[#D4AF37]/15 text-[#D4AF37] border-l-2 border-[#D4AF37] shadow-xs'
+                              : 'text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-[#252525] hover:text-gray-900 dark:hover:text-white'
+                          }`}
+                          title={entry.name}
+                          aria-label={entry.name}
+                        >
+                          <entry.icon className={`w-5 h-5 shrink-0 ${isActive ? 'text-[#D4AF37]' : ''}`} />
+                        </button>
+                        {/* Tooltip on hover */}
+                        <div className="absolute left-full top-1/2 -translate-y-1/2 ml-2 px-2.5 py-1 bg-gray-900 text-white text-xs font-semibold rounded-md shadow-lg pointer-events-none whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity z-50">
+                          {entry.name}
+                        </div>
+                      </li>
+                    );
+                  }
+
+                  return (
+                    <li key={entry.name}>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab(entry.name)}
+                        className={`flex items-center w-full px-3 py-2.5 rounded-lg font-medium text-xs transition-colors cursor-pointer text-left ${
+                          isActive
+                            ? 'bg-gray-100 dark:bg-[#252525] text-gray-900 dark:text-white border-l-2 border-[#D4AF37] shadow-sm font-semibold'
+                            : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-[#252525]/60 hover:text-gray-900 dark:hover:text-white'
+                        }`}
+                      >
+                        <entry.icon className={`w-4 h-4 mr-3 shrink-0 ${isActive ? 'text-[#D4AF37]' : ''}`} />
+                        <span className="truncate">{entry.name}</span>
+                      </button>
+                    </li>
+                  );
+                }
+
+                const isGroupExpanded = Boolean(expandedSidebarGroups[entry.id]);
+                const hasActiveChild = entry.children.some((c) => c.name === activeTab);
+                const groupHasApprovals = entry.children.some((c) => c.hasApprovalsBadge);
 
                 if (isSidebarCollapsed) {
                   return (
-                    <li key={item.name} className="relative group">
+                    <li key={entry.id} className="relative group">
                       <button
-                        onClick={() => setActiveTab(item.name)}
-                        className={`flex items-center justify-center w-full p-2.5 rounded-xl font-medium text-xs transition-colors cursor-pointer ${
-                          isActive
+                        type="button"
+                        onClick={() => {
+                          setActiveTab(entry.children[0].name);
+                        }}
+                        className={`relative flex items-center justify-center w-full p-2.5 rounded-xl font-medium text-xs transition-colors cursor-pointer ${
+                          hasActiveChild
                             ? 'bg-[#D4AF37]/15 text-[#D4AF37] border-l-2 border-[#D4AF37] shadow-xs'
                             : 'text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-[#252525] hover:text-gray-900 dark:hover:text-white'
                         }`}
-                        title={item.name}
-                        aria-label={item.name}
+                        title={entry.label}
+                        aria-label={entry.label}
                       >
-                        <item.icon className={`w-5 h-5 shrink-0 ${isActive ? 'text-[#D4AF37]' : ''}`} />
+                        <entry.icon className={`w-5 h-5 shrink-0 ${hasActiveChild ? 'text-[#D4AF37]' : ''}`} />
+                        {groupHasApprovals && pendingApprovalsCount > 0 && (
+                          <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-black text-[9px] font-bold flex items-center justify-center leading-none tabular-nums">
+                            {pendingApprovalsCount > 99 ? '99+' : pendingApprovalsCount}
+                          </span>
+                        )}
                       </button>
-                      {/* Tooltip on hover */}
-                      <div className="absolute left-full top-1/2 -translate-y-1/2 ml-2 px-2.5 py-1 bg-gray-900 text-white text-xs font-semibold rounded-md shadow-lg pointer-events-none whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity z-50">
-                        {item.name}
+
+                      {/* Hover Flyout Menu (with pl-2 hover bridge so cursor moves smoothly into submenu) */}
+                      <div className="absolute left-full top-0 pl-2 z-50 hidden group-hover:block">
+                        <div className="min-w-[196px] bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] rounded-xl shadow-2xl p-1.5 space-y-0.5">
+                          <div className="px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 border-b border-gray-100 dark:border-[#2C2C2C] flex items-center justify-between">
+                            <span>{entry.label}</span>
+                            {groupHasApprovals && pendingApprovalsCount > 0 && (
+                              <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-black text-[9px] font-bold leading-none tabular-nums">
+                                {pendingApprovalsCount > 99 ? '99+' : pendingApprovalsCount}
+                              </span>
+                            )}
+                          </div>
+                          {entry.children.map((child) => {
+                            const isChildActive = activeTab === child.name;
+                            return (
+                              <button
+                                key={child.name}
+                                type="button"
+                                onClick={() => setActiveTab(child.name)}
+                                className={`flex items-center w-full px-2.5 py-2 rounded-lg font-medium text-xs transition-colors cursor-pointer ${
+                                  isChildActive
+                                    ? 'bg-[#D4AF37]/15 text-[#D4AF37] font-semibold'
+                                    : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-[#252525] hover:text-gray-900 dark:hover:text-white'
+                                }`}
+                              >
+                                <child.icon className={`w-3.5 h-3.5 mr-2.5 shrink-0 ${isChildActive ? 'text-[#D4AF37]' : ''}`} />
+                                <span className="truncate flex-1 text-left">{child.name}</span>
+                                {child.hasApprovalsBadge && pendingApprovalsCount > 0 && (
+                                  <span className="ml-2 px-1.5 py-0.5 rounded-full bg-amber-500 text-black text-[10px] font-bold leading-none tabular-nums">
+                                    {pendingApprovalsCount > 99 ? '99+' : pendingApprovalsCount}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
                     </li>
                   );
                 }
 
                 return (
-                  <li key={item.name}>
+                  <li key={entry.id} className="space-y-0.5">
                     <button
-                      onClick={() => setActiveTab(item.name)}
+                      type="button"
+                      onClick={() => toggleSidebarGroup(entry.id)}
                       className={`flex items-center w-full px-3 py-2.5 rounded-lg font-medium text-xs transition-colors cursor-pointer text-left ${
-                        isActive 
-                          ? 'bg-gray-100 dark:bg-[#252525] text-gray-900 dark:text-white border-l-2 border-[#D4AF37] shadow-sm font-semibold' 
+                        hasActiveChild
+                          ? 'bg-gray-100/80 dark:bg-[#252525]/80 text-gray-900 dark:text-white font-semibold'
                           : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-[#252525]/60 hover:text-gray-900 dark:hover:text-white'
                       }`}
+                      aria-expanded={isGroupExpanded}
                     >
-                      <item.icon className={`w-4 h-4 mr-3 shrink-0 ${isActive ? 'text-[#D4AF37]' : ''}`} />
-                      <span className="truncate">{item.name}</span>
+                      <entry.icon className={`w-4 h-4 mr-3 shrink-0 ${hasActiveChild ? 'text-[#D4AF37]' : ''}`} />
+                      <span className="truncate flex-1">{entry.label}</span>
+                      {groupHasApprovals && pendingApprovalsCount > 0 && (
+                        <span className="mr-1.5 px-1.5 py-0.5 rounded-full bg-amber-500 text-black text-[10px] font-bold leading-none tabular-nums">
+                          {pendingApprovalsCount > 99 ? '99+' : pendingApprovalsCount}
+                        </span>
+                      )}
+                      {isGroupExpanded ? (
+                        <ChevronDown className="w-3.5 h-3.5 shrink-0 text-gray-400" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5 shrink-0 text-gray-400" />
+                      )}
                     </button>
+
+                    {isGroupExpanded && (
+                      <ul className="ml-4 pl-2.5 border-l border-gray-200 dark:border-[#333333] space-y-0.5 py-0.5">
+                        {entry.children.map((child) => {
+                          const isChildActive = activeTab === child.name;
+                          return (
+                            <li key={child.name}>
+                              <button
+                                type="button"
+                                onClick={() => setActiveTab(child.name)}
+                                className={`flex items-center w-full px-2.5 py-2 rounded-lg font-medium text-xs transition-colors cursor-pointer text-left ${
+                                  isChildActive
+                                    ? 'bg-gray-100 dark:bg-[#252525] text-gray-900 dark:text-white border-l-2 border-[#D4AF37] shadow-sm font-semibold'
+                                    : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-[#252525]/60 hover:text-gray-900 dark:hover:text-white'
+                                }`}
+                              >
+                                <child.icon className={`w-3.5 h-3.5 mr-2.5 shrink-0 ${isChildActive ? 'text-[#D4AF37]' : ''}`} />
+                                <span className="truncate flex-1">{child.name}</span>
+                                {child.hasApprovalsBadge && pendingApprovalsCount > 0 && (
+                                  <span className="ml-1.5 px-1.5 py-0.5 rounded-full bg-amber-500 text-black text-[10px] font-bold leading-none tabular-nums">
+                                    {pendingApprovalsCount > 99 ? '99+' : pendingApprovalsCount}
+                                  </span>
+                                )}
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
                   </li>
                 );
               })}

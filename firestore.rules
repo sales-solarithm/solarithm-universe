@@ -13,6 +13,16 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function hasAuthEmail() {
+      return isSignedIn() &&
+             ('email' in request.auth.token) &&
+             request.auth.token.email is string;
+    }
+
+    function authEmailLower() {
+      return request.auth.token.email.lower();
+    }
+
     function userDocExists() {
       return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
     }
@@ -27,10 +37,8 @@ service cloud.firestore {
     }
 
     function isKnownOwnerEmail() {
-      return isSignedIn() &&
-             ('email' in request.auth.token) &&
-             request.auth.token.email is string &&
-             request.auth.token.email.lower() in [
+      return hasAuthEmail() &&
+             authEmailLower() in [
                'jayshah.03@solarithmdesign.com',
                'jayjalpa2002@gmail.com',
                'deepdavara.23@solarithmdesign.com',
@@ -58,17 +66,76 @@ service cloud.firestore {
       );
     }
 
+    // Strictly requires an active /users/{uid} record in Firestore
     function isActiveEmployee() {
       return isSignedIn() &&
-             ('email' in request.auth.token) &&
-             request.auth.token.email is string &&
-             request.auth.token.email.lower().matches('.*@solarithmdesign\\.com$') &&
-             (!userDocExists() || isNotDeactivated(userDocData()));
+             userDocExists() &&
+             isNotDeactivated(userDocData());
+    }
+
+    function isProjectMember(data) {
+      return hasAuthEmail() && (
+        data.get('salesPersonEmail', '') == authEmailLower() ||
+        data.get('designerEmail', '') == authEmailLower() ||
+        data.get('registeredBy', '') == authEmailLower() ||
+        (
+          ('assignedScopes' in data) &&
+          data.assignedScopes is map &&
+          authEmailLower() in data.assignedScopes.values()
+        )
+      );
+    }
+
+    function isClientMember(data) {
+      return hasAuthEmail() && (
+        data.get('salesPersonEmail', '') == authEmailLower() ||
+        data.get('designerEmail', '') == authEmailLower() ||
+        data.get('registeredBy', '') == authEmailLower() ||
+        data.get('registeredByEmail', '') == authEmailLower()
+      );
     }
 
     // ------------------------------------------------------------------------
-    // Owner-Only Financial, Payroll, Audit & System Collections
+    // Owner-Only Financial, Commercial, Payroll, Audit & System Collections
     // ------------------------------------------------------------------------
+    match /invoices/{id} {
+      allow list: if isOwner() || (
+        isActiveEmployee() &&
+        hasAuthEmail() &&
+        resource.data.get('salesPersonEmail', '') == authEmailLower() &&
+        resource.data.get('status', '') in ['PENDING', 'PARTIALLY_PAID']
+      );
+      allow get: if isValidId(id) && (
+        isOwner() || (
+          isActiveEmployee() &&
+          hasAuthEmail() &&
+          resource.data.get('salesPersonEmail', '') == authEmailLower() &&
+          resource.data.get('status', '') in ['PENDING', 'PARTIALLY_PAID']
+        )
+      );
+      allow create, update, delete: if isValidId(id) && isOwner();
+    }
+
+    match /pricingRules/{id} {
+      allow list: if isOwner();
+      allow get, create, update, delete: if isValidId(id) && isOwner();
+    }
+
+    match /commissionRules/{id} {
+      allow list: if isOwner();
+      allow get, create, update, delete: if isValidId(id) && isOwner();
+    }
+
+    match /packagePlans/{id} {
+      allow list: if isOwner();
+      allow get, create, update, delete: if isValidId(id) && isOwner();
+    }
+
+    match /pricingCategories/{id} {
+      allow list: if isOwner();
+      allow get, create, update, delete: if isValidId(id) && isOwner();
+    }
+
     match /salarySlips/{id} {
       allow list: if isOwner();
       allow get, create, update, delete: if isValidId(id) && isOwner();
@@ -118,39 +185,9 @@ service cloud.firestore {
     }
 
     // ------------------------------------------------------------------------
-    // Shared Read / Owner-Only Write Collections
+    // Shared Read / Owner-Only Write Collections (Non-Sensitive Reference Data)
     // ------------------------------------------------------------------------
     match /config/{id} {
-      allow list: if isOwner() || isActiveEmployee();
-      allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
-      allow create, update, delete: if isValidId(id) && isOwner();
-    }
-
-    match /invoices/{id} {
-      allow list: if isOwner() || isActiveEmployee();
-      allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
-      allow create, update, delete: if isValidId(id) && isOwner();
-    }
-
-    match /pricingRules/{id} {
-      allow list: if isOwner() || isActiveEmployee();
-      allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
-      allow create, update, delete: if isValidId(id) && isOwner();
-    }
-
-    match /commissionRules/{id} {
-      allow list: if isOwner() || isActiveEmployee();
-      allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
-      allow create, update, delete: if isValidId(id) && isOwner();
-    }
-
-    match /packagePlans/{id} {
-      allow list: if isOwner() || isActiveEmployee();
-      allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
-      allow create, update, delete: if isValidId(id) && isOwner();
-    }
-
-    match /pricingCategories/{id} {
       allow list: if isOwner() || isActiveEmployee();
       allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
       allow create, update, delete: if isValidId(id) && isOwner();
@@ -180,9 +217,42 @@ service cloud.firestore {
       allow create, update, delete: if isValidId(id) && isOwner();
     }
 
-    match /employees/{id} {
+    // Stripped public-within-team directory containing ONLY non-sensitive fields
+    match /staffDirectory/{id} {
       allow list: if isOwner() || isActiveEmployee();
       allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
+      allow create, update: if isValidId(id) && isOwner() &&
+                               request.resource.data.keys().hasOnly([
+                                 'id',
+                                 'employeeId',
+                                 'empId',
+                                 'name',
+                                 'email',
+                                 'role',
+                                 'assignedRole',
+                                 'department',
+                                 'designation',
+                                 'status',
+                                 'active',
+                                 'updatedAt'
+                               ]);
+      allow delete: if isValidId(id) && isOwner();
+    }
+
+    // Employee records: non-owners may ONLY read their own record
+    match /employees/{id} {
+      allow list: if isOwner() || (
+        hasAuthEmail() &&
+        (!userDocExists() || isNotDeactivated(userDocData())) &&
+        resource.data.get('email', '') == authEmailLower()
+      );
+      allow get: if isValidId(id) && (
+        isOwner() || (
+          hasAuthEmail() &&
+          (!userDocExists() || isNotDeactivated(userDocData())) &&
+          resource.data.get('email', '') == authEmailLower()
+        )
+      );
       allow create, update, delete: if isValidId(id) && isOwner();
     }
 
@@ -191,11 +261,12 @@ service cloud.firestore {
     // ------------------------------------------------------------------------
     match /users/{uid} {
       allow list: if isOwner();
-      allow get: if isValidId(uid) && (isOwner() || (isActiveEmployee() && request.auth.uid == uid));
+      allow get: if isValidId(uid) && (isOwner() || (isSignedIn() && request.auth.uid == uid));
       allow create: if isValidId(uid) && (
         isOwner() ||
         (
-          isActiveEmployee() &&
+          hasAuthEmail() &&
+          authEmailLower().matches('.*@solarithmdesign\\.com$') &&
           request.auth.uid == uid &&
           !('basic' in request.resource.data) &&
           !('basicPay' in request.resource.data) &&
@@ -228,8 +299,18 @@ service cloud.firestore {
     // Governance Workflows (/changeRequests, /approvals)
     // ------------------------------------------------------------------------
     match /changeRequests/{id} {
-      allow list: if isOwner() || isActiveEmployee();
-      allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
+      allow list: if isOwner() || (
+        isActiveEmployee() &&
+        hasAuthEmail() &&
+        resource.data.get('requestedBy', '') == authEmailLower()
+      );
+      allow get: if isValidId(id) && (
+        isOwner() || (
+          isActiveEmployee() &&
+          hasAuthEmail() &&
+          resource.data.get('requestedBy', '') == authEmailLower()
+        )
+      );
       allow create: if isValidId(id) && (
         isOwner() ||
         (
@@ -243,8 +324,8 @@ service cloud.firestore {
     }
 
     match /approvals/{id} {
-      allow list: if isOwner() || isActiveEmployee();
-      allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
+      allow list: if isOwner();
+      allow get: if isValidId(id) && isOwner();
       allow create: if isValidId(id) && (
         isOwner() ||
         (
@@ -258,16 +339,17 @@ service cloud.firestore {
     }
 
     // ------------------------------------------------------------------------
-    // Operational Records (/projects, /clients) - Financial Overrides Protected
+    // Operational Records (/projects, /clients) - Scoped Access & Financial Protection
     // ------------------------------------------------------------------------
     match /projects/{id} {
-      allow list: if isOwner() || isActiveEmployee();
-      allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
+      allow list: if isOwner() || (isActiveEmployee() && isProjectMember(resource.data));
+      allow get: if isValidId(id) && (isOwner() || (isActiveEmployee() && isProjectMember(resource.data)));
       allow create: if isValidId(id) && (isOwner() || isActiveEmployee());
       allow update: if isValidId(id) && (
         isOwner() ||
         (
           isActiveEmployee() &&
+          isProjectMember(resource.data) &&
           !request.resource.data.diff(resource.data).affectedKeys().hasAny([
             'calculatedCost',
             'finalCost',
@@ -300,13 +382,14 @@ service cloud.firestore {
     }
 
     match /clients/{id} {
-      allow list: if isOwner() || isActiveEmployee();
-      allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
+      allow list: if isOwner() || (isActiveEmployee() && isClientMember(resource.data));
+      allow get: if isValidId(id) && (isOwner() || (isActiveEmployee() && isClientMember(resource.data)));
       allow create: if isValidId(id) && (isOwner() || isActiveEmployee());
       allow update: if isValidId(id) && (
         isOwner() ||
         (
           isActiveEmployee() &&
+          isClientMember(resource.data) &&
           !request.resource.data.diff(resource.data).affectedKeys().hasAny([
             'pricingCategory',
             'pricingCategoryHistory',

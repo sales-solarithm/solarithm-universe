@@ -1,11 +1,7 @@
 [install]
 # Prevent Bun from crashing on React 19 peer dependency warnings
 peer = false
-
-# Keep optional = true so Linux native bindings (@next/swc, @tailwindcss/oxide, lightningcss) install; Bun skips non-Linux binaries automatically
+# Required: installs Linux native bindings (@next/swc, @tailwindcss/oxide, lightningcss) and jsPDF optional deps (canvg, dompurify); Bun skips non-Linux binaries automatically
 optional = true
-
-# Cache and lockfile policy
-production = false
 exact = false
 network-concurrency = 4
