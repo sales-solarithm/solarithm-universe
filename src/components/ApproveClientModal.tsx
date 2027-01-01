@@ -17,6 +17,7 @@ import {
   PackagePlanDocument,
   ClientSubscriptionPlan
 } from '@/src/config/schema';
+import { syncClientDirectoryRecord } from '@/src/lib/userService';
 import {
   CANONICAL_DEFAULT_PACKAGE_PLANS,
   computeTotalAllowed,
@@ -278,8 +279,9 @@ export default function ApproveClientModal({
         updatePayload.pricingCategoryHistory = existingHistory;
       }
 
-      // 1. Update client document
+      // 1. Update client document & sync stripped /clientDirectory entry
       await updateDoc(clientRef, updatePayload);
+      void syncClientDirectoryRecord(db, client.id, { ...client, ...updatePayload, id: client.id });
 
       // 2. Synchronize linked proposal if proposalNumber exists
       const proposalRefNumber = client.proposalNumber || client.proposalRef || client.proposalId;

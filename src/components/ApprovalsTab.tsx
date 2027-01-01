@@ -19,6 +19,7 @@ import {
   ChangeRequestDocument,
   CanonicalProjectDocument
 } from '@/src/config/schema';
+import { syncClientDirectoryRecord, deleteClientDirectoryRecord } from '@/src/lib/userService';
 import ApproveClientModal from './ApproveClientModal';
 import ProjectInspectionModal from './ProjectInspectionModal';
 import RejectChangeRequestModal from './RejectChangeRequestModal';
@@ -329,6 +330,7 @@ export default function ApprovalsTab({
             rejectedAt: serverTimestamp(),
             updatedAt: serverTimestamp()
           });
+          void syncClientDirectoryRecord(db, client.id, { ...client, status: 'rejected', id: client.id });
         } catch (err) {
           console.error('Failed to reject client:', err);
         }
@@ -352,6 +354,7 @@ export default function ApprovalsTab({
       onConfirm: async () => {
         try {
           await deleteDoc(doc(db, COLLECTIONS.CLIENTS, client.id));
+          void deleteClientDirectoryRecord(db, client.id);
         } catch (err) {
           console.error('Failed to delete client:', err);
         }

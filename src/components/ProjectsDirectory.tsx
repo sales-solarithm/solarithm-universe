@@ -328,57 +328,47 @@ export default function ProjectsDirectory({
   const designerOptions = useMemo(() => {
     const uniqueNames: string[] = [];
 
-    // 1. Collect designers from projects
-    projects.forEach(p => {
-      const candidates = [
-        p.assignedDesigner,
-        p.designerName,
-        p.designer,
-        p.assignedEngineer,
-        p.designerId,
-        p.designerEmail
-      ];
-      candidates.forEach(d => {
-        if (!d || typeof d !== 'string') return;
-        const trimmed = d.trim();
-        if (!trimmed || trimmed === '—' || trimmed === 'N/A' || trimmed.toLowerCase() === 'unassigned') return;
-
-        // Resolve enhanced name then format as 2-part name (Surname Firstname)
-        const resolved = getEmployeeNameEnhanced(trimmed, users);
-        const twoPart = formatTwoPartName(resolved);
-        if (!twoPart || twoPart.toLowerCase() === 'unassigned') return;
-
-        // Deduplicate with existing items using areIndianNamesMatching
-        const alreadyExists = uniqueNames.some(name => areIndianNamesMatching(name, twoPart));
-        if (!alreadyExists) {
-          uniqueNames.push(twoPart);
-        }
-      });
-    });
-
-    // 2. Include active registered users/employees with role 'designer', 'owner', or design/engineering departments
-    (users || []).forEach(u => {
+    (users || []).forEach((u) => {
       if (!u) return;
       const status = String(u.status || '').toLowerCase().trim();
-      if (status === 'inactive' || u.active === false) return;
-      const role = String(u.role || u.assignedRole || '').toLowerCase();
+      if (status === 'inactive' || status === 'disabled' || u.active === false) return;
+
+      const role = String(u.role || u.assignedRole || u.systemRole || '').toLowerCase();
       const desig = String(u.designation || '').toLowerCase();
       const dept = String(u.department || u.dept || '').toLowerCase();
-      const isPartner = role === 'owner' || desig.includes('owner') || desig.includes('co-founder') || desig.includes('partner');
-      if (isPartner || role.includes('designer') || desig.includes('designer') || dept.includes('design') || dept.includes('engineering')) {
-        const raw = u.email || u.officialWorkEmail || u.workEmail || u.name || u.displayName || u.employeeName || u.fullName;
-        if (raw) {
-          const resolved = getEmployeeNameEnhanced(raw, users);
-          const twoPart = formatTwoPartName(resolved);
-          if (twoPart && twoPart.toLowerCase() !== 'unassigned' && !uniqueNames.some(name => areIndianNamesMatching(name, twoPart))) {
-            uniqueNames.push(twoPart);
-          }
-        }
+      const isPartner =
+        role === 'owner' ||
+        desig.includes('owner') ||
+        desig.includes('co-founder') ||
+        desig.includes('partner') ||
+        dept.includes('executive');
+
+      const isDesignOrEng =
+        role.includes('designer') ||
+        role.includes('engineer') ||
+        desig.includes('designer') ||
+        desig.includes('engineer') ||
+        desig.includes('draftsman') ||
+        desig.includes('cad') ||
+        dept.includes('design') ||
+        dept.includes('engineering');
+
+      if (!isPartner && !isDesignOrEng) return;
+
+      const rawName = String(u.name || u.displayName || u.employeeName || u.fullName || '').trim();
+      // Exclude raw emails or dotted numeric handles (e.g., Jayshah.03, Deepdavara.23)
+      if (!rawName || rawName.includes('@') || /\.\d+$/.test(rawName)) return;
+
+      const twoPart = formatTwoPartName(rawName);
+      if (!twoPart || twoPart.includes('@') || twoPart.toLowerCase() === 'unassigned') return;
+
+      if (!uniqueNames.some((name) => areIndianNamesMatching(name, twoPart))) {
+        uniqueNames.push(twoPart);
       }
     });
 
     return uniqueNames.sort((a, b) => a.localeCompare(b));
-  }, [projects, users]);
+  }, [users]);
 
   const availableYears = useMemo(() => {
     const set = new Set<string>();
@@ -442,27 +432,74 @@ export default function ProjectsDirectory({
         if (!matchesScope) return false;
       }
 
-      // 3. Designer Filter: check using areIndianNamesMatching on 2-part names
+      // 3. Designer Filter: match canonical 2-part names AND legacy email aliases (local-part fuzzy match)
       if (designerFilter !== 'all') {
         const targetDes = designerFilter.trim();
-        const designerCandidates = [
+        const targetLower = targetDes.toLowerCase();
+
+        // Collect all known emails belonging to the selected staff member
+        const targetEmailSet = new Set<string>();
+        (users || []).forEach((u) => {
+          if (!u) return;
+          const uName = String(u.name || u.displayName || u.employeeName || u.fullName || '').trim();
+          if (uName && !uName.includes('@') && areIndianNamesMatching(formatTwoPartName(uName), targetDes)) {
+            [
+              u.email,
+              u.officialWorkEmail,
+              u.workEmail,
+              u.officialEmail,
+              u.personalEmail,
+              u.personalEmailAddress,
+              u.authEmail
+            ].forEach((em) => {
+              if (em && typeof em === 'string' && em.trim()) {
+                targetEmailSet.add(em.trim().toLowerCase());
+              }
+            });
+          }
+        });
+
+        const rawCandidates = [
           p.assignedDesigner,
           p.designerName,
           p.designer,
           p.assignedEngineer,
           p.designerId,
           p.designerEmail
-        ].filter(Boolean).map(d => {
-          const resolved = getEmployeeNameEnhanced(String(d), users);
-          return formatTwoPartName(resolved);
-        });
+        ]
+          .filter((v): v is string => Boolean(v && typeof v === 'string' && v.trim()))
+          .map((v) => v.trim());
 
-        const matchesDesigner = designerCandidates.some(d => 
-          areIndianNamesMatching(d, targetDes) ||
-          d.toLowerCase() === targetDes.toLowerCase() ||
-          d.toLowerCase().includes(targetDes.toLowerCase()) ||
-          targetDes.toLowerCase().includes(d.toLowerCase())
-        );
+        const matchesDesigner = rawCandidates.some((raw) => {
+          const rawLower = raw.toLowerCase();
+          if (targetEmailSet.has(rawLower)) return true;
+
+          const resolved = getEmployeeNameEnhanced(raw, users);
+          const twoPart = formatTwoPartName(resolved);
+          if (
+            twoPart &&
+            (areIndianNamesMatching(twoPart, targetDes) ||
+              twoPart.toLowerCase() === targetLower ||
+              twoPart.toLowerCase().includes(targetLower) ||
+              targetLower.includes(twoPart.toLowerCase()))
+          ) {
+            return true;
+          }
+
+          // Legacy email local-part alias fallback (e.g., jayshah.03@..., prathamsolanke.19@...)
+          if (raw.includes('@') || /\.\d+$/.test(raw)) {
+            const localClean = raw
+              .split('@')[0]
+              .replace(/[0-9]+/g, ' ')
+              .replace(/[._-]+/g, ' ')
+              .trim();
+            if (localClean && areIndianNamesMatching(localClean, targetDes)) {
+              return true;
+            }
+          }
+
+          return areIndianNamesMatching(raw, targetDes);
+        });
         if (!matchesDesigner) return false;
       }
 

@@ -10,6 +10,7 @@ export const COLLECTIONS = {
   APP_REGISTRY: 'registeredApps',
   REGISTERED_APPS: 'registeredApps',
   CLIENTS: 'clients',
+  CLIENT_DIRECTORY: 'clientDirectory',
   PROJECTS: 'projects',
   SCOPES: 'scopes',
   PRICING_RULES: 'pricingRules',

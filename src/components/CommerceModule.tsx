@@ -39,6 +39,7 @@ import {
   MONTH_OPTIONS
 } from '@/src/lib/projectUtils';
 import { sanitizeFirestorePayload } from '@/src/lib/firestoreSanitizer';
+import { syncClientDirectoryRecord } from '@/src/lib/userService';
 import {
   getTodayDateString,
   generateClientInitials,
@@ -192,23 +193,34 @@ export default function CommerceModule({
   proposals = [],
   pricingRules = []
 }: CommerceModuleProps) {
-  const { scopes: cachedScopes, packagePlans: cachedPackagePlans } = useDataCache();
+  const {
+    scopes: cachedScopes,
+    packagePlans: cachedPackagePlans,
+    employees: cachedEmployees
+  } = useDataCache();
   const [fallbackStaffDirectory, setFallbackStaffDirectory] = useState<any[]>([]);
 
   const usersCount = Array.isArray(users) ? users.length : 0;
+  const cachedEmployeesCount = Array.isArray(cachedEmployees) ? cachedEmployees.length : 0;
   useEffect(() => {
-    if (!db || usersCount > 0) return;
+    if (!db || (usersCount > 1 && cachedEmployeesCount > 1)) return;
     let active = true;
     getDocs(collection(db, COLLECTIONS.STAFF_DIRECTORY))
       .then((snap) => {
         if (!active) return;
-        setFallbackStaffDirectory(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+        const rows = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .filter((d: any) => {
+            const st = String(d?.status || '').toLowerCase().trim();
+            return st !== 'inactive' && st !== 'disabled' && d?.active !== false;
+          });
+        setFallbackStaffDirectory(rows);
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [usersCount]);
+  }, [usersCount, cachedEmployeesCount]);
 
   const availablePackages = useMemo<PackagePlanDocument[]>(() => {
     if (cachedPackagePlans && cachedPackagePlans.length > 0) {
@@ -336,9 +348,13 @@ export default function CommerceModule({
   }, [cachedScopes]);
 
   const activeDesigners = useMemo<DesignerPerson[]>(() => {
-    const directorySource = Array.isArray(users) && users.length > 0 ? users : fallbackStaffDirectory;
+    const directorySource = [
+      ...(Array.isArray(users) ? users : []),
+      ...(Array.isArray(cachedEmployees) ? cachedEmployees : []),
+      ...fallbackStaffDirectory
+    ];
     return filterAndDeduplicateDesigners(directorySource, { includeOwners: true });
-  }, [users, fallbackStaffDirectory]);
+  }, [users, cachedEmployees, fallbackStaffDirectory]);
 
   const designerOptions = useMemo<SearchableSelectOption[]>(() => {
     return activeDesigners.map((d) => ({
@@ -797,6 +813,7 @@ export default function CommerceModule({
 
       const sanitized = sanitizeFirestorePayload(clientPayload);
       const docRef = await addDoc(collection(db, COLLECTIONS.CLIENTS), sanitized);
+      void syncClientDirectoryRecord(db, docRef.id, { ...sanitized, id: docRef.id });
 
       try {
         await addDoc(
@@ -885,11 +902,50 @@ export default function CommerceModule({
     }
   };
 
+  const getSubServicesForScopes = useCallback(
+    (scopeNames: string[]): string[] => {
+      const subSet = new Set<string>(['Standard']);
+      let foundCustom = false;
+      const scopeList = Array.isArray(cachedScopes) ? cachedScopes : [];
+
+      for (const scName of scopeNames) {
+        const targetKey = normalizeScopeDeduplicationKey(scName);
+        if (!targetKey) continue;
+        const matched = scopeList.find((s: any) => {
+          const sLabel =
+            typeof s === 'string' ? s : s?.name || s?.label || s?.scopeOfWork || s?.scope || '';
+          return normalizeScopeDeduplicationKey(sLabel) === targetKey;
+        });
+        if (matched && Array.isArray(matched.subServices) && matched.subServices.length > 0) {
+          foundCustom = true;
+          matched.subServices.forEach((sub: any) => {
+            const clean = String(sub || '').trim();
+            if (clean) subSet.add(clean);
+          });
+        }
+      }
+
+      if (foundCustom) {
+        return Array.from(subSet);
+      }
+      return SUB_SERVICE_OPTIONS;
+    },
+    [cachedScopes]
+  );
+
+  const availableSubServices = useMemo<string[]>(() => {
+    return getSubServicesForScopes(pSelectedScopes);
+  }, [getSubServicesForScopes, pSelectedScopes]);
+
   const handleScopePackageChange = (val: string) => {
     setPSelectedScopeValue(val);
     setPConfirmDuplicate(false);
     setPErrors((prev) => ({ ...prev, scopes: '', designers: '' }));
     const parsed = parsePackageScopes(val);
+    const nextSubs = getSubServicesForScopes(parsed);
+    if (!nextSubs.includes(pSubService)) {
+      setPSubService('Standard');
+    }
     if (parsed.length > 0 && activeDesigners.length > 0) {
       setPScopeDesigners((prev) => {
         const next = { ...prev };
@@ -2163,7 +2219,7 @@ export default function CommerceModule({
                 Sub-Service
               </label>
               <SearchableSelect
-                options={SUB_SERVICE_OPTIONS.map((s) => ({ value: s, label: s }))}
+                options={availableSubServices.map((s) => ({ value: s, label: s }))}
                 value={pSubService}
                 onChange={setPSubService}
                 triggerClassName="!py-3 !px-4 !text-sm !min-h-[46px]"

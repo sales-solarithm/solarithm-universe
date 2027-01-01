@@ -22,7 +22,7 @@ import {
 import { doc, setDoc, updateDoc, collection, addDoc } from 'firebase/firestore';
 import { db } from '@/src/lib/firebase';
 import { COLLECTIONS, CLIENT_FIELDS } from '@/src/config/schema';
-import { sanitizeFirestorePayload } from '@/src/lib/userService';
+import { sanitizeFirestorePayload, syncClientDirectoryRecord } from '@/src/lib/userService';
 import { logAuditEvent } from '@/src/lib/masterHub';
 import { buildClientSalesOptions } from '@/src/lib/projectUtils';
 import {
@@ -335,6 +335,7 @@ export default function ClientModal({
         const clientRef = doc(db, COLLECTIONS.CLIENTS, targetId);
         const sanitized = sanitizeFirestorePayload(clientPayload);
         await updateDoc(clientRef, sanitized);
+        void syncClientDirectoryRecord(db, targetId, { ...client, ...sanitized, id: targetId });
 
         await logAuditEvent({
           action: 'CLIENT_UPDATED',
@@ -351,6 +352,7 @@ export default function ClientModal({
         const colRef = collection(db, COLLECTIONS.CLIENTS);
         const docRef = await addDoc(colRef, sanitized);
         targetId = docRef.id;
+        void syncClientDirectoryRecord(db, targetId, { ...sanitized, id: targetId });
 
         await logAuditEvent({
           action: 'CLIENT_CREATED',

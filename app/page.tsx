@@ -16,7 +16,7 @@ import {
 import { auth, db } from '@/src/lib/firebase';
 import { useOwnerAuth, OwnerProfile } from '@/src/context/OwnerAuthContext';
 import { setTaxonomyOwnerMode } from '@/src/lib/taxonomyService';
-import { backfillStaffDirectoryFromEmployees } from '@/src/lib/userService';
+import { backfillStaffDirectoryFromEmployees, backfillClientDirectoryFromClients } from '@/src/lib/userService';
 import { useTheme } from '@/src/context/ThemeContext';
 import OwnerLogin from '@/src/components/OwnerLogin';
 import { useInactivityLogout } from '@/src/hooks/useInactivityLogout';
@@ -174,7 +174,7 @@ export default function DashboardPage() {
   } = useDataCache();
   const [activeTab, setActiveTab] = useState('Overview');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-  const [employeeTab, setEmployeeTab] = useState<'App Launcher' | 'Design Studio' | 'Commerce' | 'Reach' | 'Pending Invoices' | 'Performance & Payouts' | 'Engineering Guidelines'>('App Launcher');
+  const [employeeTab, setEmployeeTab] = useState<'App Launcher' | 'Design Studio' | 'Commerce' | 'Reach' | 'Pending Invoices'>('App Launcher');
   const [isEmployeeSidebarCollapsed, setIsEmployeeSidebarCollapsed] = useState(false);
   const [mobileEmployeeSidebarOpen, setMobileEmployeeSidebarOpen] = useState(false);
   const [commercialHubInitialSubTab, setCommercialHubInitialSubTab] = useState<string>('client-pricing');
@@ -354,7 +354,7 @@ export default function DashboardPage() {
     setTaxonomyOwnerMode(isOwnerSession);
 
     const needsProjects = isOwnerSession || isSalesEmployee || isDesignerEmployee;
-    const needsClients = isOwnerSession || isSalesEmployee;
+    const needsClients = isOwnerSession || isSalesEmployee || isDesignerEmployee;
     setIsLoadingProjects(needsProjects);
     setIsLoadingClients(needsClients);
     setIsLoadingUsers(true);
@@ -366,6 +366,7 @@ export default function DashboardPage() {
 
     let unsubscribeProjects: (() => void) | undefined;
     let unsubscribeClients: (() => void) | undefined;
+    let unsubscribeClientDirectory: (() => void) | undefined;
     let unsubscribePricing: (() => void) | undefined;
     let unsubscribeUsers: (() => void) | undefined;
     let unsubscribeEmployees: (() => void) | undefined;
@@ -442,6 +443,7 @@ export default function DashboardPage() {
           setIsLoadingProjects(false);
         });
 
+        let hasTriggeredClientDirBackfill = false;
         unsubscribeClients = onSnapshot(collection(db, COLLECTIONS.CLIENTS), (snapshot) => {
           const clientsData = snapshot.docs.map(docSnap => {
             const data = docSnap.data();
@@ -454,6 +456,10 @@ export default function DashboardPage() {
           setClients(clientsData);
           setCachedClients(clientsData as any);
           setIsLoadingClients(false);
+          if (!hasTriggeredClientDirBackfill && clientsData.length > 0) {
+            hasTriggeredClientDirBackfill = true;
+            void backfillClientDirectoryFromClients(db, clientsData);
+          }
         }, (err) => {
           console.warn("Firestore clients listener error:", err);
           setIsLoadingClients(false);
@@ -715,21 +721,25 @@ export default function DashboardPage() {
           setIsLoadingUsers(false);
         }
 
-        if (isSalesEmployee || isDesignerEmployee) {
-          unsubscribeStaffDirectory = onSnapshot(
-            collection(db, COLLECTIONS.STAFF_DIRECTORY),
-            (snapshot) => {
-              directoryDocs = snapshot.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }));
-              syncEmployeeScopedDirectory();
-            },
-            () => {}
-          );
+        // Always load stripped /staffDirectory (active non-sensitive staff) and /scopes for all employees
+        unsubscribeStaffDirectory = onSnapshot(
+          collection(db, COLLECTIONS.STAFF_DIRECTORY),
+          (snapshot) => {
+            directoryDocs = snapshot.docs
+              .map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }))
+              .filter((d: any) => {
+                const st = String(d?.status || '').toLowerCase().trim();
+                return st !== 'inactive' && st !== 'disabled' && d?.active !== false;
+              });
+            syncEmployeeScopedDirectory();
+          },
+          () => {}
+        );
 
-          unsubscribeScopes = onSnapshot(collection(db, COLLECTIONS.SCOPES), (snapshot) => {
-            const list = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() })) as any;
-            setCachedScopes(list);
-          }, () => {});
-        }
+        unsubscribeScopes = onSnapshot(collection(db, COLLECTIONS.SCOPES), (snapshot) => {
+          const list = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() })) as any;
+          setCachedScopes(list);
+        }, () => {});
 
         if (isSalesEmployee && cleanUserEmail) {
           // Sales Employees: clients (own), projects (own), proposals, scopes, staffDirectory, own employee record
@@ -795,10 +805,30 @@ export default function DashboardPage() {
             () => {}
           );
         } else if (isDesignerEmployee && cleanUserEmail) {
-          // Designers: assigned projects, scopes, own changeRequests, staffDirectory, own employee record
-          setClients([]);
-          setCachedClients([]);
-          setIsLoadingClients(false);
+          // Designers: assigned projects, scopes, own changeRequests, staffDirectory, clientDirectory, own employee record
+          unsubscribeClientDirectory = onSnapshot(
+            collection(db, COLLECTIONS.CLIENT_DIRECTORY),
+            (snapshot) => {
+              const dirClients = snapshot.docs.map((docSnap) => {
+                const data = docSnap.data();
+                return {
+                  id: docSnap.id,
+                  companyName: data.companyName || data.name || 'Unknown Company',
+                  name: data.name || data.companyName || 'Unknown Company',
+                  city: data.city || '',
+                  location: data.location || data.city || '',
+                  status: data.status || 'approved',
+                  updatedAt: data.updatedAt || ''
+                };
+              });
+              setClients(dirClients);
+              setCachedClients(dirClients as any);
+              setIsLoadingClients(false);
+            },
+            () => {
+              setIsLoadingClients(false);
+            }
+          );
 
           unsubscribeProjects = onSnapshot(
             query(
@@ -849,6 +879,7 @@ export default function DashboardPage() {
       clearTimeout(loadingSafetyTimer);
       if (unsubscribeProjects) unsubscribeProjects();
       if (unsubscribeClients) unsubscribeClients();
+      if (unsubscribeClientDirectory) unsubscribeClientDirectory();
       if (unsubscribePricing) unsubscribePricing();
       if (unsubscribeUsers) unsubscribeUsers();
       if (unsubscribeEmployees) unsubscribeEmployees();
@@ -1719,19 +1750,17 @@ export default function DashboardPage() {
       combinedSalesText.includes('presales');
 
     const employeeNavItems = [
-      { name: 'App Launcher' as const, icon: Compass, isComingSoon: false },
+      { name: 'App Launcher' as const, icon: Compass },
       ...(isDesignEmployee
-        ? [{ name: 'Design Studio' as const, icon: Layers, isComingSoon: false }]
+        ? [{ name: 'Design Studio' as const, icon: Layers }]
         : []),
       ...(isSalesEmployee
         ? [
-            { name: 'Commerce' as const, icon: Briefcase, isComingSoon: false },
-            { name: 'Reach' as const, icon: PhoneCall, isComingSoon: false },
-            { name: 'Pending Invoices' as const, icon: Receipt, isComingSoon: false },
+            { name: 'Commerce' as const, icon: Briefcase },
+            { name: 'Reach' as const, icon: PhoneCall },
+            { name: 'Pending Invoices' as const, icon: Receipt },
           ]
         : []),
-      { name: 'Performance & Payouts' as const, icon: Banknote, isComingSoon: true },
-      { name: 'Engineering Guidelines' as const, icon: FileText, isComingSoon: true },
     ];
 
     // Compute clean, prestigious role display for employee (strictly avoiding generic "Admin" / "Staff")
@@ -1871,11 +1900,6 @@ export default function DashboardPage() {
                         <item.icon className={`w-4 h-4 mr-3 shrink-0 ${isActive ? 'text-[#D4AF37]' : ''}`} />
                         <span className="truncate">{item.name}</span>
                       </div>
-                      {item.isComingSoon && (
-                        <span className="px-1.5 py-0.5 text-[9px] font-semibold rounded bg-amber-500/10 text-amber-500 border border-amber-500/20 shrink-0 ml-2">
-                          Soon
-                        </span>
-                      )}
                     </button>
                   );
                 })}
@@ -1906,7 +1930,7 @@ export default function DashboardPage() {
                               ? 'bg-[#D4AF37]/15 text-[#D4AF37] border-l-2 border-[#D4AF37] shadow-xs'
                               : 'text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-[#252525] hover:text-gray-900 dark:hover:text-white'
                           }`}
-                          title={item.isComingSoon ? `${item.name} (Coming Soon)` : item.name}
+                          title={item.name}
                           aria-label={item.name}
                         >
                           <item.icon className={`w-5 h-5 shrink-0 ${isActive ? 'text-[#D4AF37]' : ''}`} />
@@ -1914,9 +1938,6 @@ export default function DashboardPage() {
                         {/* Tooltip on hover */}
                         <div className="absolute left-full top-1/2 -translate-y-1/2 ml-2 px-2.5 py-1 bg-gray-900 text-white text-xs font-semibold rounded-md shadow-lg pointer-events-none whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity z-50 flex items-center gap-1.5">
                           <span>{item.name}</span>
-                          {item.isComingSoon && (
-                            <span className="text-[10px] text-amber-400 font-normal">(Coming Soon)</span>
-                          )}
                         </div>
                       </li>
                     );
@@ -1936,11 +1957,6 @@ export default function DashboardPage() {
                           <item.icon className={`w-4 h-4 mr-3 shrink-0 ${isActive ? 'text-[#D4AF37]' : ''}`} />
                           <span className="truncate">{item.name}</span>
                         </div>
-                        {item.isComingSoon && (
-                          <span className="px-1.5 py-0.5 text-[9px] font-semibold rounded bg-amber-500/10 text-amber-500 border border-amber-500/20 shrink-0 ml-2">
-                            Coming Soon
-                          </span>
-                        )}
                       </button>
                     </li>
                   );
@@ -2003,31 +2019,14 @@ export default function DashboardPage() {
                   <SalesPendingInvoices userEmail={executiveProfile?.email || ''} />
                 </TabErrorBoundary>
               ) : (
-                <div className="flex flex-col items-center justify-center min-h-[460px] text-center p-8 bg-white dark:bg-[#1E1E1E] rounded-2xl border border-gray-200 dark:border-[#333333] shadow-sm max-w-xl mx-auto my-8">
-                  <div className="w-16 h-16 rounded-2xl bg-[#D4AF37]/10 border border-[#D4AF37]/30 flex items-center justify-center text-[#D4AF37] mb-5 shadow-sm">
-                    {employeeTab === 'Performance & Payouts' && <Banknote className="w-8 h-8" />}
-                    {employeeTab === 'Engineering Guidelines' && <FileText className="w-8 h-8" />}
-                  </div>
-                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#D4AF37]/15 text-[#D4AF37] border border-[#D4AF37]/30 uppercase tracking-wider mb-3">
-                    Module In Active Development
-                  </span>
-                  <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-2">
-                    {employeeTab}
-                  </h2>
-                  <p className="text-sm text-gray-500 dark:text-gray-400 max-w-md mb-6 leading-relaxed">
-                    {employeeTab === 'Performance & Payouts' &&
-                      'Track project completions, milestone bonuses, and speed metrics directly inside your unified Solarithm Universe profile.'}
-                    {employeeTab === 'Engineering Guidelines' &&
-                      'Centralized standard operating procedures (SOPs), DISCOM interconnection rules, and solar engineering code references.'}
-                  </p>
-                  <button
-                    onClick={() => setEmployeeTab('App Launcher')}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-[#D4AF37] hover:bg-[#c49f2c] text-black transition-colors cursor-pointer shadow-sm"
-                  >
-                    <Compass className="w-4 h-4" />
-                    <span>Return to App Launcher</span>
-                  </button>
-                </div>
+                <AppLauncherTab
+                  currentEmail={executiveProfile?.email}
+                  currentRole={executiveProfile?.role || 'employee'}
+                  currentDepartment={executiveProfile?.department}
+                  currentDesignation={executiveProfile?.designation}
+                  currentEmployeeId={executiveProfile?.employeeId || executiveProfile?.empId || executiveProfile?.id}
+                  portalMode="employee"
+                />
               )}
             </div>
           </main>

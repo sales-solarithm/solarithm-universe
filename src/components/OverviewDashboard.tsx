@@ -67,7 +67,8 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
   onNavigateToApprovals,
   renderTimeFilterControls,
 }: OverviewDashboardProps) {
-  type MetricPeriod = 'monthly' | 'quarterly' | 'yearly' | 'all';
+  type MetricPeriod = 'monthly' | 'quarterly' | 'yearly' | 'lastYear' | 'all';
+  const [revenuePeriod, setRevenuePeriod] = useState<MetricPeriod>('monthly');
   const [expensePeriod, setExpensePeriod] = useState<MetricPeriod>('monthly');
   const [projectsPeriod, setProjectsPeriod] = useState<MetricPeriod>('monthly');
   const [capacityPeriod, setCapacityPeriod] = useState<MetricPeriod>('monthly');
@@ -538,6 +539,8 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
   const activeQuarter = Math.floor(strictlyActiveMonth / 3);
   const activeQuarterNum = activeQuarter + 1;
 
+  const lastCalendarYear = currentYearNum - 1;
+
   const getPeriodLabel = useCallback(
     (period: MetricPeriod, suffix?: string): string => {
       const base =
@@ -547,14 +550,17 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
           ? `Q${activeQuarterNum}`
           : period === 'yearly'
           ? `${strictlyActiveYear}`
+          : period === 'lastYear'
+          ? `${lastCalendarYear}`
           : 'All-Time';
       return suffix ? `${base} ${suffix}` : base;
     },
-    [strictlyActiveMonthName, activeQuarterNum, strictlyActiveYear]
+    [strictlyActiveMonthName, activeQuarterNum, strictlyActiveYear, lastCalendarYear]
   );
 
-  // Unified Period Aggregates for M | Q | Y | All toggles so Revenue, Expenses, Net Profit,
-  // Project Count, Avg Cost / Project, and Capacity Designed (kWp) are 100% consistent.
+  // Unified Period Aggregates for M | Q | Y | LY | All toggles so Revenue, Expenses, Net Profit,
+  // Project Count, Avg Cost / Project, and Capacity Designed (kWp) all share the EXACT SAME
+  // canonical project date (getProjectDate) + direct income / expense / payroll date logic.
   const periodAggregates = useMemo(() => {
     type Bucket = {
       revenue: number;
@@ -574,6 +580,7 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
       monthly: makeBucket(),
       quarterly: makeBucket(),
       yearly: makeBucket(),
+      lastYear: makeBucket(),
       all: makeBucket(),
     };
 
@@ -587,6 +594,9 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
       fn: (b: Bucket) => void
     ) => {
       fn(buckets.all);
+      if (year === lastCalendarYear) {
+        fn(buckets.lastYear);
+      }
       if (year === strictlyActiveYear) {
         fn(buckets.yearly);
         if (Math.floor(month / 3) === activeQuarter) {
@@ -618,7 +628,9 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
       return parsedNum;
     };
 
-    // 1. Projects: projectCount, projectRevenue, capacityKwp, project commissions, and uninvoiced pipeline revenue
+    // 1. Projects: canonical project revenue, projectCount, capacityKwp, and project commissions
+    // all anchored to the exact same canonical getProjectDate(proj) so Net Profit never drifts
+    // across months when an invoice is issued in a different period than the project.
     (financialProjects || []).forEach((proj: any) => {
       const d = getProjectDate(proj);
       const pYear = d ? d.getFullYear() : fallbackYear;
@@ -628,53 +640,17 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
       const salesComm = safeNumber(proj.salesCommission);
       const totalCommExp = safeNumber(proj.totalCommissionExpense ?? (desComm + salesComm));
       const capKwp = extractCapacityKwp(proj);
-      const isUninvoiced = findMatchingInvoicesIndexed(proj, invoiceIndex).length === 0;
 
       addToMatchingBuckets(pYear, pMonth, (b) => {
         b.projectCount += 1;
         b.projectRevenue += cost;
+        b.revenue += cost;
         b.capacityKwp += capKwp;
         b.expenses += totalCommExp;
-        if (isUninvoiced) {
-          b.revenue += cost;
-        }
       });
     });
 
-    // 2. Non-cancelled Invoices: pre-tax subtotal revenue
-    (invoices || []).forEach((inv: any) => {
-      if (!inv) return;
-      const status = String(inv.status || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
-      if (status === 'cancelled' || status === 'canceled') return;
-
-      const payable = safeNumber(inv.totals?.payable ?? inv.payable ?? inv.total);
-      const rawGst =
-        safeNumber(inv.totals?.totalGST ?? inv.totals?.gst ?? inv.totals?.tax ?? 0) ||
-        safeNumber(inv.totals?.cgst ?? 0) +
-          safeNumber(inv.totals?.sgst ?? 0) +
-          safeNumber(inv.totals?.igst ?? 0);
-      const rawSubtotal =
-        inv.totals?.subtotal ??
-        inv.subtotal ??
-        inv.subTotal ??
-        inv.taxableValue ??
-        inv.totals?.taxable;
-      const subtotal =
-        rawSubtotal !== undefined && rawSubtotal !== null && safeNumber(rawSubtotal) > 0
-          ? safeNumber(rawSubtotal)
-          : rawGst > 0 && payable > rawGst
-          ? payable - rawGst
-          : payable;
-
-      const d = parseSafeDate(inv.invDate || inv.date || inv.createdAt);
-      const invYear = d ? d.getFullYear() : fallbackYear;
-      const invMonth = d ? d.getMonth() : fallbackMonth;
-      addToMatchingBuckets(invYear, invMonth, (b) => {
-        b.revenue += subtotal;
-      });
-    });
-
-    // 3. Direct Operational Incomes (without linkedInvoiceId / invoiceId)
+    // 2. Direct Operational Incomes (without linkedInvoiceId / invoiceId)
     (operationalIncomes || []).forEach((inc: any) => {
       if (!inc || inc.linkedInvoiceId || inc.invoiceId) return;
       const amount = Number(inc.amount) || Number(inc.total) || Number(inc.value) || 0;
@@ -784,18 +760,18 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
       monthly: finalize(buckets.monthly),
       quarterly: finalize(buckets.quarterly),
       yearly: finalize(buckets.yearly),
+      lastYear: finalize(buckets.lastYear),
       all: finalize(buckets.all),
     };
   }, [
     financialProjects,
-    invoices,
-    invoiceIndex,
     operationalIncomes,
     operationalExpenses,
     salaryHistory,
     strictlyActiveYear,
     strictlyActiveMonth,
     activeQuarter,
+    lastCalendarYear,
   ]);
 
   const currentExpenseValue = useMemo(() => ({
@@ -809,7 +785,7 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
     rightLabel: string
   ) => (
     <div className="mt-2 flex items-center space-x-1 border-t border-gray-100 dark:border-[#2A2A2A] pt-2">
-      {(['monthly', 'quarterly', 'yearly', 'all'] as const).map((period) => (
+      {(['monthly', 'quarterly', 'yearly', 'lastYear', 'all'] as const).map((period) => (
         <button
           key={period}
           type="button"
@@ -820,7 +796,15 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
               : 'bg-gray-100 dark:bg-[#121212] text-gray-600 dark:text-gray-400 hover:text-black dark:hover:text-white'
           }`}
         >
-          {period === 'monthly' ? 'M' : period === 'quarterly' ? 'Q' : period === 'yearly' ? 'Y' : 'All'}
+          {period === 'monthly'
+            ? 'M'
+            : period === 'quarterly'
+            ? 'Q'
+            : period === 'yearly'
+            ? 'Y'
+            : period === 'lastYear'
+            ? 'LY'
+            : 'All'}
         </button>
       ))}
       <span className="text-[10px] text-gray-500 ml-auto truncate pl-1 font-medium">
@@ -1059,51 +1043,30 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
           </div>
         </div>
 
-        {/* 3. Monthly / Selected Period Revenue */}
+        {/* 3. Unified Revenue Card with M | Q | Y | LY | All Toggle */}
         <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-xl p-4 transition-all shadow-sm">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
-              {selectedMonth !== 'all' ? `${selectedMonthShortName} Revenue` : 'Selected Period Revenue'}
+              Revenue
             </span>
             <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
               <TrendingUp className="w-4 h-4" />
             </div>
           </div>
           <div className="mt-2">
-            <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
-              {formatCurrency(financialMetrics.periodRevenue)}
-            </div>
-            <div className="mt-2 text-xs text-gray-500 dark:text-gray-400 flex items-center justify-between border-t border-gray-100 dark:border-[#2A2A2A] pt-2">
-              <span>Run Rate:</span>
-              <span className="font-medium text-gray-700 dark:text-gray-300">
-                {financialMetrics.periodRevenue > 0 ? 'Active' : 'No billings'}
+            <div className="flex items-baseline justify-between gap-2">
+              <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                {formatCurrency(periodAggregates[revenuePeriod].revenue)}
+              </div>
+              <span className="text-[10px] text-gray-500 dark:text-gray-400 tabular-nums shrink-0">
+                All: {formatCurrency(periodAggregates.all.revenue)}
               </span>
             </div>
-          </div>
-        </div>
-
-        {/* 4. Yearly Revenue */}
-        <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-xl p-4 transition-all shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
-              {selectedYear !== 'all' ? `${selectedYear} YTD Revenue` : 'All-Time Revenue'}
-            </span>
-            <div className="p-2 rounded-lg bg-gray-100 dark:bg-[#121212] text-[#D4AF37]">
-              <DollarSign className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="mt-2">
-            <div className="text-2xl font-bold text-gray-900 dark:text-white tabular-nums">
-              {formatCurrency(
-                selectedYear !== 'all' ? financialMetrics.yearlyRevenue : financialMetrics.totalRevenueAllTime
-              )}
-            </div>
-            <div className="mt-2 text-xs text-gray-500 dark:text-gray-400 flex items-center justify-between border-t border-gray-100 dark:border-[#2A2A2A] pt-2">
-              <span>All-Time Total:</span>
-              <span className="tabular-nums text-gray-700 dark:text-gray-300">
-                {formatCurrency(financialMetrics.totalRevenueAllTime)}
-              </span>
-            </div>
+            {renderPeriodToggleBar(
+              revenuePeriod,
+              setRevenuePeriod,
+              getPeriodLabel(revenuePeriod, 'Rev')
+            )}
           </div>
         </div>
 

@@ -239,6 +239,23 @@ service cloud.firestore {
       allow delete: if isValidId(id) && isOwner();
     }
 
+    // Stripped client directory containing ONLY non-sensitive fields (zero email/phone/gstin/pricing/plans)
+    match /clientDirectory/{id} {
+      allow list: if isOwner() || isActiveEmployee();
+      allow get: if isValidId(id) && (isOwner() || isActiveEmployee());
+      allow create, update: if isValidId(id) && (isOwner() || isActiveEmployee()) &&
+                               request.resource.data.keys().hasOnly([
+                                 'id',
+                                 'companyName',
+                                 'name',
+                                 'city',
+                                 'location',
+                                 'status',
+                                 'updatedAt'
+                               ]);
+      allow delete: if isValidId(id) && isOwner();
+    }
+
     // Employee records: non-owners may ONLY read their own record
     match /employees/{id} {
       allow list: if isOwner() || (

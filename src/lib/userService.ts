@@ -1156,6 +1156,121 @@ export async function backfillStaffDirectoryFromEmployees(
   }
 }
 
+export interface ClientDirectoryRecord {
+  id: string;
+  companyName: string;
+  name: string;
+  city: string;
+  location: string;
+  status: string;
+  updatedAt: string;
+}
+
+/**
+ * Builds a strictly stripped /clientDirectory document containing ONLY non-sensitive fields.
+ * Never includes email, phone, gstin, billingAddress, pricingCategory, or subscriptionPlan.
+ */
+export function buildClientDirectoryPayload(clientDocId: string, source: any): ClientDirectoryRecord {
+  const cleanId = String(clientDocId || source?.id || '').trim();
+  const companyName = cleanSpreadsheetText(source?.companyName || source?.name || '') || 'Unknown Company';
+  const name = cleanSpreadsheetText(source?.name || source?.companyName || '') || companyName;
+  const city = cleanSpreadsheetText(source?.city || source?.location || '');
+  const location = cleanSpreadsheetText(source?.location || source?.city || '');
+  const status = cleanSpreadsheetText(source?.status || 'approved').toLowerCase() || 'approved';
+
+  return {
+    id: cleanId,
+    companyName,
+    name,
+    city,
+    location,
+    status,
+    updatedAt: new Date().toISOString()
+  };
+}
+
+export async function syncClientDirectoryRecord(
+  dbInstance: Firestore,
+  clientDocId: string,
+  source: any
+): Promise<void> {
+  if (!dbInstance || !clientDocId) return;
+  try {
+    const payload = buildClientDirectoryPayload(clientDocId, source);
+    await setDoc(doc(dbInstance, COLLECTIONS.CLIENT_DIRECTORY, clientDocId), payload);
+  } catch (err) {
+    console.warn('[userService] /clientDirectory sync warning:', err);
+  }
+}
+
+export async function deleteClientDirectoryRecord(
+  dbInstance: Firestore,
+  clientDocId: string
+): Promise<void> {
+  if (!dbInstance || !clientDocId) return;
+  try {
+    await deleteDoc(doc(dbInstance, COLLECTIONS.CLIENT_DIRECTORY, clientDocId));
+  } catch (err) {
+    console.warn('[userService] /clientDirectory delete warning:', err);
+  }
+}
+
+/**
+ * Lightweight Owner-only backfill helper: ensures every record in /clients has an up-to-date
+ * stripped entry in /clientDirectory with zero sensitive commercial or contact fields.
+ */
+export async function backfillClientDirectoryFromClients(
+  dbInstance: Firestore,
+  clientRecords: any[]
+): Promise<number> {
+  if (!dbInstance || !Array.isArray(clientRecords) || clientRecords.length === 0) {
+    return 0;
+  }
+
+  try {
+    const dirSnap = await getDocs(collection(dbInstance, COLLECTIONS.CLIENT_DIRECTORY));
+    const existingById = new Map<string, any>();
+    dirSnap.forEach((docSnap) => {
+      existingById.set(docSnap.id, docSnap.data());
+    });
+
+    const batch = writeBatch(dbInstance);
+    let writeCount = 0;
+
+    for (const c of clientRecords) {
+      if (!c) continue;
+      const clientDocId = String(c.id || '').trim();
+      if (!clientDocId) continue;
+
+      const desired = buildClientDirectoryPayload(clientDocId, c);
+      const existing = existingById.get(clientDocId);
+      const needsWrite =
+        !existing ||
+        existing.id !== desired.id ||
+        existing.companyName !== desired.companyName ||
+        existing.name !== desired.name ||
+        existing.city !== desired.city ||
+        existing.location !== desired.location ||
+        existing.status !== desired.status ||
+        Object.keys(existing).length !== 7;
+
+      if (needsWrite && writeCount < 450) {
+        batch.set(doc(dbInstance, COLLECTIONS.CLIENT_DIRECTORY, clientDocId), desired);
+        writeCount += 1;
+      }
+    }
+
+    if (writeCount > 0) {
+      await batch.commit();
+      console.info(`[userService] Backfilled ${writeCount} stripped /clientDirectory record(s).`);
+    }
+    return writeCount;
+  } catch (err) {
+    console.warn('[userService] /clientDirectory backfill warning:', err);
+    return 0;
+  }
+}
+
 export const OWNER_FALLBACK_NAME = 'Solarithm Owner';
 export const OWNER_FALLBACK_EMAIL = 'connect@solarithmdesign.com';
 

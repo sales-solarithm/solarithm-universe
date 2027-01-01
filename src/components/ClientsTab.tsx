@@ -34,7 +34,7 @@ import {
 import { doc, updateDoc, deleteDoc, writeBatch, collection, onSnapshot } from 'firebase/firestore';
 import { db } from '@/src/lib/firebase';
 import { COLLECTIONS, CLIENT_STATUS } from '@/src/config/schema';
-import { sanitizeFirestorePayload } from '@/src/lib/userService';
+import { sanitizeFirestorePayload, deleteClientDirectoryRecord } from '@/src/lib/userService';
 import { logAuditEvent } from '@/src/lib/masterHub';
 import { 
   buildClientSalesOptions, 
@@ -615,6 +615,7 @@ export default function ClientsTab({
     try {
       const docRef = doc(db, COLLECTIONS.CLIENTS, clientToDelete.id);
       await withTimeout(deleteDoc(docRef), 15000);
+      void deleteClientDirectoryRecord(db, clientToDelete.id);
 
       await logAuditEvent({
         action: 'CLIENT_DELETED',

@@ -473,7 +473,39 @@ export default function DesignStudioDashboard({
     }
   }, [cachedChangeRequests]);
 
-  // Fallback Firestore listeners ONLY for owners when cache is cold (non-owners strictly rely on scoped SSOT listeners in app/page.tsx)
+  // Fallback Firestore loaders:
+  // - Non-owners strictly read stripped /clientDirectory (never /clients) when cache is cold/empty
+  // - Owners keep full SSOT listeners when cache is cold
+  useEffect(() => {
+    if (!db || isOwner) return;
+    if (Array.isArray(cachedClients) && cachedClients.length > 0) return;
+    let active = true;
+    getDocs(collection(db, COLLECTIONS.CLIENT_DIRECTORY))
+      .then((snap) => {
+        if (!active) return;
+        const dirClients = snap.docs.map((d) => {
+          const data = d.data() || {};
+          return {
+            id: d.id,
+            companyName: data.companyName || data.name || 'Unknown Company',
+            name: data.name || data.companyName || 'Unknown Company',
+            city: data.city || '',
+            location: data.location || data.city || '',
+            status: data.status || 'approved',
+            updatedAt: data.updatedAt || ''
+          };
+        });
+        setClients(dirClients);
+        setCachedClients(dirClients as any);
+      })
+      .catch((err) => {
+        console.warn('[DesignStudio] /clientDirectory fetch warning:', err);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOwner, cachedClients, setCachedClients]);
+
   useEffect(() => {
     if (!db || !isOwner) {
       if (!isOwner && cachedProjects !== null) {
