@@ -7,7 +7,8 @@ import {
   getDocs,
   deleteDoc,
   updateDoc,
-  runTransaction
+  runTransaction,
+  writeBatch
 } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth, db } from './firebase';
@@ -18,15 +19,16 @@ import {
   InvoiceSettings,
   InvoiceRow,
   defaultSettings,
-  STORAGE_KEYS,
   todayISO,
   addDaysISO,
   uid,
   calculateInvoiceTotals,
   generateNextInvoiceNumber,
+  resolveNextInvoiceNumberForYear,
   extractInvoiceSequenceNumber,
   compareInvoicesDateDesc,
-  isInvoiceGST
+  isInvoiceGST,
+  canonicalInvoiceStatus
 } from './invoicePdfEngine';
 import {
   CompanySettings,
@@ -34,6 +36,7 @@ import {
   defaultCompanySettings
 } from './useCompanySettings';
 import { syncInvoiceProjectsToFirestore } from './projectSync';
+import { findMatchingInvoicesForProject } from './projectUtils';
 
 export function blankInvoice(
   settings: InvoiceSettings,
@@ -51,16 +54,18 @@ export function blankInvoice(
     branch: (targetBank?.branch || (isGst ? settings.bank?.branch : '') || '').trim()
   };
 
-  const invNo = isGst
-    ? (settings.nextGstInvNo || settings.nextInvNo || 'IN-SRD-2026-38')
-    : (settings.nextNonGstInvNo || 'BILL-SRD-2026-01');
+  const invDateStr = todayISO();
+  const rawInvNo = isGst
+    ? (settings.nextGstInvNo || settings.nextInvNo || `IN-SRD-${invDateStr.slice(0, 4)}-01`)
+    : (settings.nextNonGstInvNo || `BILL-SRD-${invDateStr.slice(0, 4)}-01`);
+  const invNo = resolveNextInvoiceNumberForYear(rawInvNo, isGst, invDateStr, billingStoreSnapshot?.invoices);
 
   return {
     id: uid('inv'),
     _isNew: true,
     isGstInvoice: isGst,
     invNo,
-    invDate: todayISO(),
+    invDate: invDateStr,
     invDue: addDaysISO(todayISO(), 7),
     quotNo: '',
     status: 'PENDING',
@@ -90,54 +95,27 @@ export function blankLineItem(): InvoiceRow {
 function getInitialSettings(): InvoiceSettings {
   const company = typeof window !== 'undefined' ? getInitialCompanySettings() : defaultCompanySettings();
   const def = defaultSettings();
-  if (typeof window === 'undefined') return def;
-  try {
-    const rawSettings = localStorage.getItem(STORAGE_KEYS.settings);
-    if (rawSettings) {
-      const parsed = JSON.parse(rawSettings);
-      if (parsed) {
-        return {
-          companyName: company.companyName,
-          tagline: company.tagline,
-          gstin: company.gstin,
-          phone: company.phone,
-          email: company.email,
-          address: company.address,
-          logo: company.logo,
-          bank: {
-            name: company.bank.name,
-            acc: company.bank.acc,
-            accName: company.bank.accName,
-            ifsc: company.bank.ifsc,
-            upi: company.bank.upi,
-            branch: company.bank.branch
-          },
-          signature: parsed.signature !== undefined ? parsed.signature : def.signature,
-          defaultGST: parsed.defaultGST ? { ...def.defaultGST, ...parsed.defaultGST } : def.defaultGST,
-          terms: Array.isArray(parsed.terms) && parsed.terms.length ? parsed.terms : def.terms,
-          nextInvNo: parsed.nextGstInvNo || parsed.nextInvNo || def.nextInvNo,
-          nextGstInvNo: parsed.nextGstInvNo || parsed.nextInvNo || def.nextGstInvNo,
-          nextNonGstInvNo: parsed.nextNonGstInvNo || def.nextNonGstInvNo
-        };
-      }
+  return {
+    ...def,
+    companyName: company.companyName,
+    tagline: company.tagline,
+    gstin: company.gstin,
+    phone: company.phone,
+    email: company.email,
+    address: company.address,
+    logo: company.logo,
+    bank: {
+      name: company.bank.name,
+      acc: company.bank.acc,
+      accName: company.bank.accName,
+      ifsc: company.bank.ifsc,
+      upi: company.bank.upi,
+      branch: company.bank.branch
     }
-  } catch (e) {
-    console.error('Error reading settings from localStorage:', e);
-  }
-  return def;
+  };
 }
 
 function getInitialInvoices(): InvoiceData[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const rawInvoices = localStorage.getItem(STORAGE_KEYS.invoices) || localStorage.getItem('invoices') || localStorage.getItem('billing');
-    if (rawInvoices) {
-      const parsedI = JSON.parse(rawInvoices);
-      if (Array.isArray(parsedI)) return [...parsedI].sort(compareInvoicesDateDesc);
-    }
-  } catch (e) {
-    console.error('Error reading invoices from localStorage:', e);
-  }
   return [];
 }
 
@@ -146,19 +124,26 @@ function computeMaxSequenceNext(
   isGstStream: boolean,
   fallbackNextInvNo: string
 ): string {
+  const activeYear = new Date().getFullYear();
+  const targetPrefix = isGstStream ? `IN-SRD-${activeYear}-` : `BILL-SRD-${activeYear}-`;
   const candidates = invoicesList
-    .filter((inv) => isInvoiceGST(inv) === isGstStream && typeof inv.invNo === 'string' && inv.invNo.trim().length > 0)
+    .filter(
+      (inv) =>
+        isInvoiceGST(inv) === isGstStream &&
+        typeof inv.invNo === 'string' &&
+        inv.invNo.trim().toUpperCase().startsWith(targetPrefix)
+    )
     .map((inv) => ({
       invNo: inv.invNo.trim(),
       seq: extractInvoiceSequenceNumber(inv.invNo)
     }))
     .filter((x) => x.seq > 0);
 
-  let highestNext = fallbackNextInvNo;
-  let highestSeq = extractInvoiceSequenceNumber(fallbackNextInvNo);
+  let highestNext = resolveNextInvoiceNumberForYear(fallbackNextInvNo, isGstStream, activeYear, invoicesList);
+  let highestSeq = extractInvoiceSequenceNumber(highestNext);
 
   for (const item of candidates) {
-    const nextFromInv = generateNextInvoiceNumber(item.invNo);
+    const nextFromInv = generateNextInvoiceNumber(item.invNo, activeYear, invoicesList);
     const nextSeq = extractInvoiceSequenceNumber(nextFromInv);
     if (nextSeq > highestSeq) {
       highestSeq = nextSeq;
@@ -167,6 +152,65 @@ function computeMaxSequenceNext(
   }
 
   return highestNext;
+}
+
+/**
+ * Lightweight Owner-only backfill: stamps lowercase `salesPersonEmail` on any existing
+ * `/invoices` document missing it (matching by clientId first, then normalized client.name).
+ */
+export async function backfillInvoiceSalesPersonEmails(
+  invoicesList: InvoiceData[],
+  clientsList: any[]
+): Promise<number> {
+  if (!db || !Array.isArray(invoicesList) || !Array.isArray(clientsList)) return 0;
+  if (invoicesList.length === 0 || clientsList.length === 0) return 0;
+
+  const byId = new Map<string, string>();
+  const byName = new Map<string, string>();
+
+  clientsList.forEach((c) => {
+    if (!c) return;
+    const email = String(c.salesPersonEmail || c.salesEmail || c.registeredBy || '').trim().toLowerCase();
+    if (!email || !email.includes('@')) return;
+    if (c.id) byId.set(String(c.id).trim(), email);
+    const nameKey = String(c.companyName || c.name || '').trim().toLowerCase();
+    if (nameKey && !byName.has(nameKey)) byName.set(nameKey, email);
+  });
+
+  if (byId.size === 0 && byName.size === 0) return 0;
+
+  try {
+    const batch = writeBatch(db);
+    let writeCount = 0;
+
+    for (const inv of invoicesList) {
+      if (!inv?.id) continue;
+      const existing = String(inv.salesPersonEmail || '').trim();
+      if (existing && existing === existing.toLowerCase() && existing.includes('@')) continue;
+
+      let resolved = existing && existing.includes('@') ? existing.toLowerCase() : '';
+      if (!resolved && inv.clientId) {
+        resolved = byId.get(String(inv.clientId).trim()) || '';
+      }
+      if (!resolved && inv.client?.name) {
+        resolved = byName.get(String(inv.client.name).trim().toLowerCase()) || '';
+      }
+
+      if (resolved && resolved !== existing && writeCount < 450) {
+        batch.update(doc(db, COLLECTIONS.INVOICES, inv.id), { salesPersonEmail: resolved });
+        writeCount += 1;
+      }
+    }
+
+    if (writeCount > 0) {
+      await batch.commit();
+      console.info(`[useBillingState] Backfilled salesPersonEmail on ${writeCount} invoice(s).`);
+    }
+    return writeCount;
+  } catch (err) {
+    console.warn('[useBillingState] Invoice salesPersonEmail backfill warning:', err);
+    return 0;
+  }
 }
 
 interface BillingSharedSnapshot {
@@ -291,9 +335,6 @@ function attachBillingFirestoreListeners() {
             nextGstInvNo: nextGst,
             nextNonGstInvNo: nextNonGst
           };
-          try {
-            localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(merged));
-          } catch {}
           updateBillingStore({ settings: merged });
         } else {
           billingSettingsExists = false;
@@ -328,9 +369,6 @@ function attachBillingFirestoreListeners() {
 
         const sortedInvoices = [...firestoreInvoices].sort(compareInvoicesDateDesc);
         invoicesLoadedFromFirestore = true;
-        try {
-          localStorage.setItem(STORAGE_KEYS.invoices, JSON.stringify(sortedInvoices));
-        } catch {}
         updateBillingStore({ invoices: sortedInvoices, isLoaded: true });
 
         if (billingSettingsExists === false) {
@@ -370,7 +408,7 @@ function subscribeBillingStore(listener: () => void): () => void {
           invoicesLoadedFromFirestore = false;
           hasAttemptedSeed = false;
           detachBillingFirestoreListeners();
-          updateBillingStore({ invoices: [], isLoaded: false });
+          updateBillingStore({ settings: getInitialSettings(), invoices: [], isLoaded: false });
           return;
         }
         if (nextUid !== billingCurrentUid || !billingInvoicesUnsub) {
@@ -436,16 +474,17 @@ export function useBillingState() {
     setCurrentInvoice((prev) => {
       if (!prev._isNew || isDirty) return prev;
       const isGst = typeof prev.isGstInvoice === 'boolean' ? prev.isGstInvoice : isInvoiceGST(prev);
-      const latestInvNo = isGst
+      const rawLatestInvNo = isGst
         ? (settings.nextGstInvNo || settings.nextInvNo || prev.invNo)
         : (settings.nextNonGstInvNo || prev.invNo);
+      const latestInvNo = resolveNextInvoiceNumberForYear(rawLatestInvNo, isGst, prev.invDate, invoices);
       if (!latestInvNo || prev.invNo === latestInvNo) return prev;
       return {
         ...prev,
         invNo: latestInvNo
       };
     });
-  }, [settings.nextGstInvNo, settings.nextNonGstInvNo, settings.nextInvNo, isDirty]);
+  }, [settings.nextGstInvNo, settings.nextNonGstInvNo, settings.nextInvNo, isDirty, invoices]);
 
   // Sync with global company settings updates
   useEffect(() => {
@@ -498,24 +537,14 @@ export function useBillingState() {
     }
 
     updateBillingStore({ settings: normalizedSettings });
-    try {
-      localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(normalizedSettings));
-    } catch (e) {
-      console.error('Error saving settings to localStorage:', e);
-    }
   }, []);
 
   const saveInvoices = useCallback(
     (newInvoices: InvoiceData[]) => {
       const sorted = [...newInvoices].sort(compareInvoicesDateDesc);
       updateBillingStore({ invoices: sorted });
-      try {
-        localStorage.setItem(STORAGE_KEYS.invoices, JSON.stringify(sorted));
-      } catch (e) {
-        console.error('Error mirroring invoices to localStorage:', e);
-      }
       // Note: Targeted Firestore updates are executed by saveCurrentDraft, updateInvoiceStatus,
-      // and deleteInvoice. Full-collection batch overwrites have been permanently removed.
+      // and deleteInvoice. Full-collection batch overwrites and browser disk caching are disabled.
     },
     []
   );
@@ -599,10 +628,12 @@ export function useBillingState() {
           : isInvoiceGST(invoiceToSave);
 
       const nowIso = new Date().toISOString();
+      const normalizedSalesEmail = String(invoiceToSave.salesPersonEmail || '').trim().toLowerCase();
       const baseData: InvoiceData = {
         ...invoiceToSave,
         id: effectiveId,
         isGstInvoice: isGst,
+        salesPersonEmail: normalizedSalesEmail || invoiceToSave.salesPersonEmail || '',
         totals,
         updatedAt: nowIso
       };
@@ -657,17 +688,22 @@ export function useBillingState() {
             const submittedMatchedLive = norm(submittedNo) === norm(liveCounter);
             const isSubmittedTaken = !submittedNo || takenInvNos.has(norm(submittedNo));
 
-            let assignedInvNo = submittedNo || liveCounter;
+            let assignedInvNo = resolveNextInvoiceNumberForYear(
+              submittedNo || liveCounter,
+              isGst,
+              baseData.invDate,
+              currentList
+            );
             if (
               isSubmittedTaken ||
               (submittedMatchedLocal && norm(liveCounter) !== norm(localCounterAtStart))
             ) {
-              assignedInvNo = liveCounter;
+              assignedInvNo = resolveNextInvoiceNumberForYear(liveCounter, isGst, baseData.invDate, currentList);
             }
 
             let guard = 0;
             while (takenInvNos.has(norm(assignedInvNo)) && guard < 200) {
-              assignedInvNo = generateNextInvoiceNumber(assignedInvNo);
+              assignedInvNo = generateNextInvoiceNumber(assignedInvNo, baseData.invDate, currentList);
               guard++;
             }
 
@@ -684,7 +720,7 @@ export function useBillingState() {
 
             tx.set(invoiceDocRef, invoicePayload, { merge: true });
 
-            const nextCounterValue = generateNextInvoiceNumber(assignedInvNo);
+            const nextCounterValue = generateNextInvoiceNumber(assignedInvNo, baseData.invDate, currentList);
             const shouldIncrementCounter =
               norm(assignedInvNo) === norm(liveCounter) ||
               submittedMatchedLive ||
@@ -761,11 +797,11 @@ export function useBillingState() {
           if (isGst) {
             const currentGstCounter = curSettings.nextGstInvNo || curSettings.nextInvNo;
             if (localPayload.invNo === currentGstCounter) {
-              const nextGst = generateNextInvoiceNumber(localPayload.invNo);
+              const nextGst = generateNextInvoiceNumber(localPayload.invNo, baseData.invDate, currentList);
               updatedSettingsSnapshot = { ...curSettings, nextGstInvNo: nextGst, nextInvNo: nextGst };
             }
           } else if (localPayload.invNo === curSettings.nextNonGstInvNo) {
-            const nextNonGst = generateNextInvoiceNumber(localPayload.invNo);
+            const nextNonGst = generateNextInvoiceNumber(localPayload.invNo, baseData.invDate, currentList);
             updatedSettingsSnapshot = { ...curSettings, nextNonGstInvNo: nextNonGst };
           }
         }
@@ -775,11 +811,6 @@ export function useBillingState() {
 
       if (updatedSettingsSnapshot) {
         updateBillingStore({ settings: updatedSettingsSnapshot });
-        try {
-          localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(updatedSettingsSnapshot));
-        } catch (e) {
-          console.error('Error updating settings in localStorage:', e);
-        }
       }
 
       const updatedInvoices = [...currentList];
@@ -791,11 +822,6 @@ export function useBillingState() {
       }
       updatedInvoices.sort(compareInvoicesDateDesc);
       updateBillingStore({ invoices: updatedInvoices });
-      try {
-        localStorage.setItem(STORAGE_KEYS.invoices, JSON.stringify(updatedInvoices));
-      } catch (e) {
-        console.error('Error mirroring invoices to localStorage:', e);
-      }
 
       setCurrentInvoice(finalSavedData);
       setIsDirty(false);
@@ -805,7 +831,12 @@ export function useBillingState() {
   );
 
   const deleteInvoice = useCallback(
-    async (id: string) => {
+    async (id: string, knownProjects: any[] = []) => {
+      const deletedInv = billingStoreSnapshot.invoices.find((x) => x.id === id);
+      const remainingActiveInvoices = billingStoreSnapshot.invoices.filter(
+        (x) => x.id !== id && canonicalInvoiceStatus(x.status) !== 'CANCELLED'
+      );
+
       // Mutate ONLY the single deleted document in Firestore first
       if (db && id) {
         try {
@@ -814,16 +845,137 @@ export function useBillingState() {
           console.error('[useBillingState] Error deleting invoice doc:', err);
           throw err;
         }
+
+        // Clean billing flags on linked projects (unless another active non-cancelled invoice covers them)
+        if (deletedInv) {
+          try {
+            const linkedProjectIds = new Set<string>();
+            const anyDeleted = deletedInv as any;
+            if (anyDeleted?.projectId) linkedProjectIds.add(String(anyDeleted.projectId).trim());
+            if (Array.isArray(anyDeleted?.projectIds)) {
+              anyDeleted.projectIds.forEach((pid: any) => {
+                if (pid) linkedProjectIds.add(String(pid).trim());
+              });
+            }
+            if (Array.isArray(deletedInv.rows)) {
+              deletedInv.rows.forEach((row: any) => {
+                if (row?.projectId) linkedProjectIds.add(String(row.projectId).trim());
+              });
+            }
+
+            if (Array.isArray(knownProjects) && knownProjects.length > 0) {
+              knownProjects.forEach((p) => {
+                if (!p || !p.id) return;
+                if (findMatchingInvoicesForProject(p, [deletedInv]).length > 0) {
+                  linkedProjectIds.add(String(p.id).trim());
+                }
+              });
+            }
+
+            const targetIds = Array.from(linkedProjectIds).filter(Boolean);
+            if (targetIds.length > 0) {
+              const deletedInvNo = String(deletedInv.invNo || '').trim();
+              const deletedInvNoNorm = deletedInvNo.toLowerCase();
+              const statusPriority: Record<string, number> = {
+                PAID: 3,
+                PARTIALLY_PAID: 2,
+                PENDING: 1,
+                CANCELLED: 0
+              };
+              const nowIso = new Date().toISOString();
+              const batch = writeBatch(db);
+              let queuedWrites = 0;
+
+              targetIds.forEach((projectId) => {
+                const proj = Array.isArray(knownProjects)
+                  ? knownProjects.find((p) => String(p?.id || '').trim() === projectId)
+                  : undefined;
+
+                // Find remaining active (non-cancelled) invoices covering this project
+                const coveringActiveInvoices = remainingActiveInvoices.filter((otherInv) => {
+                  const rowHit = Array.isArray(otherInv.rows) && otherInv.rows.some(
+                    (r: any) => String(r?.projectId || '').trim() === projectId
+                  );
+                  if (rowHit) return true;
+                  if (proj && findMatchingInvoicesForProject(proj, [otherInv]).length > 0) {
+                    return true;
+                  }
+                  return false;
+                });
+
+                const patch: Record<string, any> = {};
+
+                // Clear upgradeHistory entries tied to the deleted invoice number
+                if (proj && Array.isArray(proj.upgradeHistory) && proj.upgradeHistory.length > 0 && deletedInvNoNorm) {
+                  let historyChanged = false;
+                  const cleanedHistory = proj.upgradeHistory.map((u: any) => {
+                    const entryInvNo = String(u?.invoicedInInvoiceNo || '').trim().toLowerCase();
+                    if (entryInvNo && entryInvNo === deletedInvNoNorm) {
+                      historyChanged = true;
+                      return {
+                        ...u,
+                        invoicedInPeriod: null,
+                        invoicedInInvoiceNo: ''
+                      };
+                    }
+                    return u;
+                  });
+                  if (historyChanged) {
+                    patch.upgradeHistory = cleanedHistory;
+                  }
+                }
+
+                if (coveringActiveInvoices.length === 0) {
+                  // No other active non-cancelled invoice covers this project — restore to billable
+                  patch.invoiceId = '';
+                  patch.invoiceNo = '';
+                  patch.invoiceStatus = 'PENDING';
+                  patch.paymentStatus = 'pending';
+                  patch.payment_status = 'pending';
+                } else if (
+                  !proj ||
+                  String(proj.invoiceId || '').trim() === id ||
+                  (deletedInvNoNorm && String(proj.invoiceNo || '').trim().toLowerCase() === deletedInvNoNorm)
+                ) {
+                  // Re-point dangling invoice pointer to highest-priority remaining active invoice
+                  const bestInv = [...coveringActiveInvoices].sort((a, b) => {
+                    const pa = statusPriority[canonicalInvoiceStatus(a.status)] ?? 0;
+                    const pb = statusPriority[canonicalInvoiceStatus(b.status)] ?? 0;
+                    return pb - pa;
+                  })[0];
+                  const bestCanonical = canonicalInvoiceStatus(bestInv.status);
+                  const bestPayStatus =
+                    bestCanonical === 'PAID'
+                      ? 'paid'
+                      : bestCanonical === 'PARTIALLY_PAID'
+                      ? 'partially_paid'
+                      : 'pending';
+                  patch.invoiceId = bestInv.id || '';
+                  patch.invoiceNo = bestInv.invNo || '';
+                  patch.invoiceStatus = bestCanonical;
+                  patch.paymentStatus = bestPayStatus;
+                  patch.payment_status = bestPayStatus;
+                }
+
+                if (Object.keys(patch).length > 0) {
+                  patch.updatedAt = nowIso;
+                  batch.update(doc(db, COLLECTIONS.PROJECTS, projectId), patch);
+                  queuedWrites++;
+                }
+              });
+
+              if (queuedWrites > 0) {
+                await batch.commit();
+              }
+            }
+          } catch (cleanupErr) {
+            console.warn('[useBillingState] Failed cleaning linked project flags after invoice delete:', cleanupErr);
+          }
+        }
       }
 
       const updated = billingStoreSnapshot.invoices.filter((x) => x.id !== id).sort(compareInvoicesDateDesc);
       updateBillingStore({ invoices: updated });
-
-      try {
-        localStorage.setItem(STORAGE_KEYS.invoices, JSON.stringify(updated));
-      } catch (e) {
-        console.error('Error updating local storage on delete:', e);
-      }
 
       if (currentInvoice.id === id) {
         setCurrentInvoice(blankInvoice(billingStoreSnapshot.settings));
@@ -867,12 +1019,6 @@ export function useBillingState() {
       });
       updatedInvoices.sort(compareInvoicesDateDesc);
       updateBillingStore({ invoices: updatedInvoices });
-
-      try {
-        localStorage.setItem(STORAGE_KEYS.invoices, JSON.stringify(updatedInvoices));
-      } catch (e) {
-        console.error('Error mirroring invoice status locally:', e);
-      }
 
       const matchingInv = updatedInvoices.find((x) => x.id === id);
       if (matchingInv && knownProjects.length > 0) {

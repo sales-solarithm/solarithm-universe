@@ -412,8 +412,9 @@ export default function DesignStudioDashboard({
     if (!db) return;
     const records: Array<{ id: string; data: any }> = [];
     try {
-      const empSnap = await getDocs(collection(db, COLLECTIONS.EMPLOYEES));
-      empSnap.forEach((docSnap) => records.push({ id: docSnap.id, data: docSnap.data() }));
+      const primaryCollection = isOwner ? COLLECTIONS.EMPLOYEES : COLLECTIONS.STAFF_DIRECTORY;
+      const snap = await getDocs(collection(db, primaryCollection));
+      snap.forEach((docSnap) => records.push({ id: docSnap.id, data: docSnap.data() }));
 
       if (isOwner) {
         try {
@@ -472,10 +473,12 @@ export default function DesignStudioDashboard({
     }
   }, [cachedChangeRequests]);
 
-  // Fallback Firestore listeners ONLY for collections not already cached by Universe SSOT
+  // Fallback Firestore listeners ONLY for owners when cache is cold (non-owners strictly rely on scoped SSOT listeners in app/page.tsx)
   useEffect(() => {
-    if (!db) {
-      setIsLoading(false);
+    if (!db || !isOwner) {
+      if (!isOwner && cachedProjects !== null) {
+        setIsLoading(false);
+      }
       return;
     }
 
@@ -552,7 +555,8 @@ export default function DesignStudioDashboard({
       unsubs.forEach((u) => u());
     };
   }, [
-    cachedProjects === null,
+    isOwner,
+    cachedProjects,
     cachedChangeRequests === null,
     cachedClients === null,
     cachedScopes === null,

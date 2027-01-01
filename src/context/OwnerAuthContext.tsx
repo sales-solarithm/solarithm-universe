@@ -7,20 +7,50 @@ import { auth, db } from '../lib/firebase';
 import { COLLECTIONS } from '../config/schema';
 import { INACTIVITY_LOGOUT_MESSAGE, isSessionStale, clearStoredActivity } from '../lib/inactivity';
 
+import { setTaxonomyOwnerMode } from '../lib/taxonomyService';
+
+const LEGACY_BUSINESS_STORAGE_KEYS = [
+  'invoices',
+  'billing',
+  'clients',
+  'users',
+  'incentives',
+  'salaryHistory',
+  'solarithm_settings_v2',
+  'solarithm_company_settings_v2',
+  'solarithm_registered_apps',
+  'solarithm_salary_generator_draft_v1',
+  'solarithm_salary_rules_v1',
+  'solarithm_salary_slip_counter_v1'
+] as const;
+
 /**
- * Clears everything session-scoped that is safe to drop when a session ends:
- * all of sessionStorage, and the shared last-activity marker.
- *
- * Deliberately does NOT call localStorage.clear(). This app keeps real
- * business data in localStorage -- notably saved salary slips (which are not
- * in Firestore), the slip-number counter, and any invoices not yet migrated
- * to Firestore -- and wiping those on an idle timeout would destroy records.
+ * Removes any legacy sensitive business data keys from localStorage while keeping UI preferences (e.g. theme).
+ */
+export function clearLegacyBusinessLocalStorage(): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      LEGACY_BUSINESS_STORAGE_KEYS.forEach((key) => {
+        try {
+          window.localStorage.removeItem(key);
+        } catch {}
+      });
+    }
+  } catch {
+    // localStorage unavailable
+  }
+}
+
+/**
+ * Clears sessionStorage, legacy business localStorage entries, and the shared last-activity marker.
  */
 function clearSessionCaches(): void {
   try {
+    setTaxonomyOwnerMode(false);
     if (typeof window !== 'undefined') {
       window.sessionStorage.clear();
       clearStoredActivity(window.localStorage);
+      clearLegacyBusinessLocalStorage();
     }
   } catch {
     // storage unavailable -- nothing to clear
@@ -259,23 +289,33 @@ export async function findOwnerRecordAcrossCollections(
   ): Promise<{ source: 'users' | 'employees'; docId: string; docData: any } | null> => {
     if (!targetValue) return null;
     try {
-      const q = query(
-        collection(dbInstance, collName),
-        or(
-          where('email', '==', targetValue),
-          where('officialWorkEmail', '==', targetValue),
-          where('personalEmail', '==', targetValue),
-          where('personalEmailAddress', '==', targetValue)
-        ),
-        limit(5)
-      );
+      const isKnownOwner = isKnownOwnerEmail(targetValue);
+      // For non-owner /employees and /users lookups, issue a single exact email equality query
+      // so hardened Firestore list rules always authorize the read with minimal read cost.
+      const q =
+        isKnownOwner
+          ? query(
+              collection(dbInstance, collName),
+              or(
+                where('email', '==', targetValue),
+                where('officialWorkEmail', '==', targetValue),
+                where('personalEmail', '==', targetValue),
+                where('personalEmailAddress', '==', targetValue)
+              ),
+              limit(3)
+            )
+          : query(
+              collection(dbInstance, collName),
+              where('email', '==', targetValue),
+              limit(2)
+            );
       const snap = await getDocs(q);
       return pickBestMatch(collName, snap);
     } catch (e: any) {
       if (isPermissionErr(e)) {
         hadPermissionDenied = true;
       } else {
-        console.warn(`[OwnerAuth] Query ${collName} or() notice:`, e);
+        console.warn(`[OwnerAuth] Query ${collName} lookup notice:`, e);
       }
       if (isNetworkErr(e)) {
         throw e;
@@ -286,7 +326,7 @@ export async function findOwnerRecordAcrossCollections(
 
   let [empMatch, userMatch] = await Promise.all([
     queryEmailOr('employees', cleanEmail),
-    queryEmailOr('users', cleanEmail)
+    isKnownOwnerEmail(cleanEmail) ? queryEmailOr('users', cleanEmail) : Promise.resolve(null)
   ]);
 
   // Fail-safe owner anchor resolution for the 6 verified owner emails:
@@ -398,22 +438,34 @@ export async function mirrorAccountToUsers(
   dbInstance: any,
   cleanEmail: string,
   accountData: any,
-  authUid?: string
+  authUid?: string,
+  options?: { updateLastLogin?: boolean }
 ): Promise<void> {
   if (!dbInstance) return;
   const targetDocId = authUid || accountData?.uid;
   if (!targetDocId) return;
 
+  const shouldWriteLastLogin = options?.updateLastLogin !== false;
   const now = new Date().toISOString();
   const docRef = doc(dbInstance, COLLECTIONS.USERS, targetDocId);
 
   try {
     const existingSnap = await getDoc(docRef);
     if (existingSnap.exists()) {
+      const existingData = existingSnap.data() || {};
+      // On restored page refreshes, avoid unnecessary Firestore writes if uid/authUid are already linked.
+      if (
+        !shouldWriteLastLogin &&
+        (!authUid || (existingData.uid === authUid && existingData.authUid === authUid))
+      ) {
+        return;
+      }
       const loginPatch: Record<string, any> = {
-        lastLoginAt: now,
         updatedAt: now
       };
+      if (shouldWriteLastLogin) {
+        loginPatch.lastLoginAt = now;
+      }
       if (authUid) {
         loginPatch.uid = authUid;
         loginPatch.authUid = authUid;
@@ -461,24 +513,38 @@ export async function mirrorOwnerToUsers(
   dbInstance: any,
   cleanEmail: string,
   ownerData: any,
-  authUid?: string
+  authUid?: string,
+  options?: { updateLastLogin?: boolean }
 ): Promise<void> {
   if (!dbInstance) return;
   const targetDocId = authUid || ownerData?.uid;
   if (!targetDocId) return;
 
+  const shouldWriteLastLogin = options?.updateLastLogin !== false;
   const now = new Date().toISOString();
   const docRef = doc(dbInstance, COLLECTIONS.USERS, targetDocId);
 
   try {
     const existingSnap = await getDoc(docRef);
     if (existingSnap.exists()) {
+      const existingData = existingSnap.data() || {};
+      // On restored page refreshes, skip writing lastLoginAt if account is already active and linked.
+      if (
+        !shouldWriteLastLogin &&
+        existingData.status === 'active' &&
+        existingData.active === true &&
+        (!authUid || (existingData.uid === authUid && existingData.authUid === authUid))
+      ) {
+        return;
+      }
       const loginPatch: Record<string, any> = {
         status: 'active',
         active: true,
-        lastLoginAt: now,
         updatedAt: now
       };
+      if (shouldWriteLastLogin) {
+        loginPatch.lastLoginAt = now;
+      }
       if (authUid) {
         loginPatch.uid = authUid;
         loginPatch.authUid = authUid;
@@ -537,7 +603,7 @@ interface OwnerAuthContextType {
   setAuthorizedEmployee: (user: User | any, profile: OwnerProfile) => void;
   loginAsExecutive: (email: string, name?: string) => Promise<void>;
   forceShowLogin: () => void;
-  verifyAndAuthorizeUser: (user: User) => Promise<boolean>;
+  verifyAndAuthorizeUser: (user: User, options?: { updateLastLogin?: boolean }) => Promise<boolean>;
   setManualAuthInProgress: (busy: boolean) => void;
 }
 
@@ -651,7 +717,8 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
   // Role verification method - invoked on every auth-state change (including
   // an existing session on page load) so a role change or revocation always
   // takes effect, not just at the moment of a fresh login.
-  const verifyAndAuthorizeUser = useCallback(async (user: User): Promise<boolean> => {
+  const verifyAndAuthorizeUser = useCallback(async (user: User, options?: { updateLastLogin?: boolean }): Promise<boolean> => {
+    const shouldUpdateLastLogin = options?.updateLastLogin !== false;
     const diagEmail = user?.email || null;
     const diagUid = user?.uid || null;
 
@@ -803,7 +870,9 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
             status: 'active',
             active: true
           };
-          await mirrorOwnerToUsers(db, mergedDocData.email || cleanEmail, mergedDocData, user.uid);
+          await mirrorOwnerToUsers(db, mergedDocData.email || cleanEmail, mergedDocData, user.uid, {
+            updateLastLogin: shouldUpdateLastLogin
+          });
           if (
             resolvedCollectionMatch?.source === 'employees' &&
             resolvedCollectionMatch?.docId &&
@@ -897,7 +966,9 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
           status: mergedDocData.status || 'active'
         };
 
-        await mirrorAccountToUsers(db, cleanEmail, mergedDocData, user.uid);
+        await mirrorAccountToUsers(db, cleanEmail, mergedDocData, user.uid, {
+          updateLastLogin: shouldUpdateLastLogin
+        });
 
         if (isMountedRef.current) {
           setAuthUser(user);
@@ -1068,7 +1139,7 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
           }
         }
         try {
-          await verifyAndAuthorizeUser(user);
+          await verifyAndAuthorizeUser(user, { updateLastLogin: !isRestoredSession });
         } catch (err) {
           console.warn('[OwnerAuth] Session verification error:', err);
           setStatus('unauthenticated');
@@ -1121,7 +1192,7 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
   const refreshAuth = useCallback(async () => {
     const currentUser = auth?.currentUser;
     if (currentUser) {
-      await verifyAndAuthorizeUser(currentUser);
+      await verifyAndAuthorizeUser(currentUser, { updateLastLogin: false });
     }
   }, [verifyAndAuthorizeUser]);
 

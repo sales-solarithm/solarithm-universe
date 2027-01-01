@@ -225,6 +225,15 @@ const taxonomySubscribers = new Set<() => void>();
 let activeFirestoreUnsubs: (() => void)[] = [];
 let activeAuthUnsub: (() => void) | null = null;
 let currentAuthUid: string | null = null;
+let taxonomyOwnerMode = false;
+
+export function setTaxonomyOwnerMode(isOwner: boolean): void {
+  if (taxonomyOwnerMode === isOwner) return;
+  taxonomyOwnerMode = isOwner;
+  if (taxonomySubscribers.size > 0 && auth?.currentUser) {
+    attachTaxonomyFirestoreListeners();
+  }
+}
 
 function notifyTaxonomySubscribers() {
   taxonomySubscribers.forEach((cb) => {
@@ -251,24 +260,7 @@ function attachTaxonomyFirestoreListeners() {
     return;
   }
 
-  // 1. Subscribe to /metadata/taxonomies dedicated document (owner-only; permission errors ignored gracefully)
-  try {
-    const unsubMeta = onSnapshot(
-      doc(db, 'metadata', 'taxonomies'),
-      (snapshot) => {
-        if (snapshot.exists()) {
-          taxonomySnapshot = { ...taxonomySnapshot, dedicatedTaxonomyDoc: snapshot.data() };
-          notifyTaxonomySubscribers();
-        }
-      },
-      () => {
-        // Non-fatal fallback for non-owners or missing doc
-      }
-    );
-    activeFirestoreUnsubs.push(unsubMeta);
-  } catch {}
-
-  // 2. Subscribe to /config/pricing dedicated document
+  // Shared read collections permitted for all active authenticated staff (/config/pricing, /scopes)
   try {
     const unsubConfig = onSnapshot(
       doc(db, 'config', 'pricing'),
@@ -283,7 +275,6 @@ function attachTaxonomyFirestoreListeners() {
     activeFirestoreUnsubs.push(unsubConfig);
   } catch {}
 
-  // 3. Subscribe to /scopes collection
   try {
     const unsubScopes = onSnapshot(
       collection(db, COLLECTIONS.SCOPES),
@@ -297,7 +288,35 @@ function attachTaxonomyFirestoreListeners() {
     activeFirestoreUnsubs.push(unsubScopes);
   } catch {}
 
-  // 4. Subscribe to /pricingCategories collection
+  // Owner-only commercial taxonomy documents & collections (strictly skipped for non-owners)
+  if (!taxonomyOwnerMode) {
+    taxonomySnapshot = {
+      ...taxonomySnapshot,
+      dedicatedTaxonomyDoc: null,
+      firestoreCategories: [],
+      firestoreRules: [],
+      isLoading: false
+    };
+    notifyTaxonomySubscribers();
+    return;
+  }
+
+  // 1. Subscribe to /metadata/taxonomies dedicated document (owner-only)
+  try {
+    const unsubMeta = onSnapshot(
+      doc(db, 'metadata', 'taxonomies'),
+      (snapshot) => {
+        if (snapshot.exists()) {
+          taxonomySnapshot = { ...taxonomySnapshot, dedicatedTaxonomyDoc: snapshot.data() };
+          notifyTaxonomySubscribers();
+        }
+      },
+      () => {}
+    );
+    activeFirestoreUnsubs.push(unsubMeta);
+  } catch {}
+
+  // 2. Subscribe to /pricingCategories collection (owner-only)
   try {
     const unsubCategories = onSnapshot(
       collection(db, COLLECTIONS.PRICING_CATEGORIES),
@@ -311,7 +330,7 @@ function attachTaxonomyFirestoreListeners() {
     activeFirestoreUnsubs.push(unsubCategories);
   } catch {}
 
-  // 5. Subscribe to /pricingRules collection
+  // 3. Subscribe to /pricingRules collection (owner-only)
   try {
     const unsubRules = onSnapshot(
       collection(db, COLLECTIONS.PRICING_RULES),

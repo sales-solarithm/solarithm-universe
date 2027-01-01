@@ -2,8 +2,7 @@ import { initializeApp, getApps, getApp, FirebaseApp } from "firebase/app";
 import {
   initializeFirestore,
   getFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
+  memoryLocalCache,
   Firestore
 } from "firebase/firestore";
 import { initializeAuth, browserSessionPersistence, getAuth, Auth } from "firebase/auth";
@@ -25,17 +24,10 @@ let functions: Functions;
 
 const functionsRegion = process.env.NEXT_PUBLIC_FIREBASE_FUNCTIONS_REGION;
 
-const firestoreSettings =
-  typeof window !== "undefined"
-    ? {
-        experimentalAutoDetectLongPolling: true,
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
-      }
-    : {
-        experimentalAutoDetectLongPolling: true,
-      };
+const firestoreSettings = {
+  experimentalAutoDetectLongPolling: true,
+  localCache: memoryLocalCache(),
+};
 
 try {
   app = !getApps().length ? initializeApp(firebaseConfig) : getApp();

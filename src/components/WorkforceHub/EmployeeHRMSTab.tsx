@@ -873,6 +873,7 @@ export default function EmployeeHRMSTab({
         empSnap.forEach((docSnap) => {
           if (!provisionedEmpDocIds.has(docSnap.id)) {
             deletePromises.push(deleteDoc(doc(db, COLLECTIONS.EMPLOYEES, docSnap.id)));
+            deletePromises.push(deleteDoc(doc(db, COLLECTIONS.STAFF_DIRECTORY, docSnap.id)).catch(() => {}));
             deletedStaleCount++;
           }
         });

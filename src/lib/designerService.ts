@@ -65,19 +65,16 @@ function normalizeEmail(email: string): string {
 }
 
 /**
- * Queries `/employees` and `/users` collections in Firestore, merging active partners
- * and technical design staff dynamically with `/employees` as the authoritative SSOT.
+ * Queries the stripped `/staffDirectory` collection in Firestore (readable by both Owners
+ * and active Employees without exposing sensitive HR fields) to build eligible designer options.
  */
 export async function fetchEligibleDesigners(): Promise<DesignerProfile[]> {
   const designerMap = new Map<string, DesignerProfile>();
 
   try {
-    const [empSnap, userSnap] = await Promise.all([
-      getDocs(collection(db, COLLECTIONS.EMPLOYEES)),
-      getDocs(collection(db, COLLECTIONS.USERS))
-    ]);
+    const empSnap = await getDocs(collection(db, COLLECTIONS.STAFF_DIRECTORY));
 
-    // 1. Authoritative HR/Staff records from `/employees`
+    // 1. Non-sensitive team directory records from `/staffDirectory`
     empSnap.forEach((docSnap) => {
       const data = docSnap.data();
       const status = String(data.status || '').toLowerCase().trim();
@@ -142,64 +139,6 @@ export async function fetchEligibleDesigners(): Promise<DesignerProfile[]> {
       }
     });
 
-    // 2. Supplement from `/users` only for active accounts not already in `/employees`
-    userSnap.forEach((docSnap) => {
-      const data = docSnap.data();
-      const status = String(data.status || '').toLowerCase().trim();
-      if (status === 'inactive' || data.active === false) return;
-
-      const rawEmail =
-        data.email ||
-        data.officialWorkEmail ||
-        data.workEmail ||
-        data.officialEmail ||
-        '';
-      if (!rawEmail) return;
-
-      const normEmail = normalizeEmail(rawEmail);
-      if (designerMap.has(normEmail)) return;
-
-      const name = (data.name || data.employeeName || data.displayName || '').trim() || rawEmail;
-      const department = data.department || '';
-      const role = data.designation || data.role || '';
-      const partner = isPartnerRecord(data);
-
-      const deptLower = String(department).toLowerCase();
-      const roleLower = `${String(data.role || '')} ${String(data.designation || '')}`.toLowerCase();
-
-      const isNonTechnical =
-        !partner &&
-        (deptLower.includes('sales') ||
-          deptLower.includes('marketing') ||
-          deptLower.includes('business') ||
-          deptLower.includes('accounts') ||
-          deptLower.includes('hr') ||
-          roleLower.includes('sales') ||
-          roleLower.includes('marketing') ||
-          roleLower.includes('accountant'));
-      if (isNonTechnical) return;
-
-      const isDesigner =
-        partner ||
-        deptLower.includes('design') ||
-        deptLower.includes('engineering') ||
-        roleLower.includes('designer') ||
-        roleLower.includes('design') ||
-        roleLower.includes('engineer');
-
-      if (isDesigner) {
-        designerMap.set(normEmail, {
-          id: docSnap.id,
-          employeeId: data.employeeId || data.empId || docSnap.id,
-          name,
-          email: normEmail,
-          role: role || (partner ? 'Executive Partner' : 'Solar PV Designer'),
-          department: department || (partner ? 'Executive Leadership' : 'Engineering'),
-          isPartner: partner,
-          formattedLabel: partner ? `${name} (Owner / Partner)` : `${name} (${role || 'Design Engineer'})`
-        });
-      }
-    });
   } catch (error) {
     console.warn('fetchEligibleDesigners: Error loading live Firestore staff:', error);
   }

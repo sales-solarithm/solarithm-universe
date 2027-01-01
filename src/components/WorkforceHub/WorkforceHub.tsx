@@ -46,28 +46,31 @@ export default function WorkforceHub({
   currentRole = 'admin'
 }: WorkforceHubProps) {
   const [internalUsers, setInternalUsers] = useState<any[]>([]);
+  const { departments: cachedDepts, employees: cachedEmployees } = useDataCache();
 
   React.useEffect(() => {
-    if (externalUsers === undefined) {
-      const unsub = onSnapshot(
-        collection(db, COLLECTIONS.USERS),
-        (snap) => {
-          setInternalUsers(snap.docs.map(d => ({ id: d.id, ...d.data() })));
-        },
-        (err) => {
-          console.warn('[WorkforceHub] Users listener error:', err);
-        }
-      );
-      return () => unsub();
-    }
-  }, [externalUsers]);
+    if (externalUsers !== undefined || cachedEmployees !== null) return;
+    const unsub = onSnapshot(
+      collection(db, COLLECTIONS.USERS),
+      (snap) => {
+        setInternalUsers(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+      },
+      (err) => {
+        console.warn('[WorkforceHub] Users listener error:', err);
+      }
+    );
+    return () => unsub();
+  }, [externalUsers, cachedEmployees]);
 
-  const users = externalUsers !== undefined ? externalUsers : internalUsers;
+  const users = externalUsers !== undefined
+    ? externalUsers
+    : cachedEmployees !== null
+      ? cachedEmployees
+      : internalUsers;
   const setUsers = externalSetUsers || setInternalUsers;
 
   const [activeSubTab, setActiveSubTab] = useState<WorkforceSubTab>('employees');
   const [targetDeptFilter, setTargetDeptFilter] = useState<string>('all');
-  const { departments: cachedDepts } = useDataCache();
 
   // Handle drill-down from Departments tab to Staff filtered by department
   const handleSelectDepartmentForStaff = (deptName: string) => {

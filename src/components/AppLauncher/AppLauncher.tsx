@@ -6,7 +6,6 @@ import {
   Search,
   Sparkles,
   AppWindow,
-  ShieldCheck,
   CheckCircle2,
   Lock,
   ArrowRight,
@@ -559,6 +558,20 @@ export default function AppLauncher({
     setIframeLoading((prev) => ({ ...prev, [newTab.id]: true }));
   }, []);
 
+  // Allow pressing Escape to exit fullscreen mode
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isFullscreen]);
+
   // Close an active or background tab
   const handleCloseTab = useCallback((e: React.MouseEvent, tabId: string) => {
     e.stopPropagation();
@@ -641,25 +654,29 @@ export default function AppLauncher({
           </button>
         </div>
 
-        {/* Right Tab Strip Controls (Active Tab Actions) */}
-        {activeTab && (
-          <div className="flex items-center space-x-1 shrink-0 pb-1 pr-1">
+        {/* Right Tab Strip Controls (Always keep Fullscreen toggle visible) */}
+        <div className="flex items-center space-x-1 shrink-0 pb-1 pr-1">
+          {activeTab && (
             <button
+              type="button"
               onClick={handleReloadCurrentTab}
               className="p-1.5 rounded-lg text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white hover:bg-gray-200 dark:hover:bg-[#252A35] transition-colors cursor-pointer"
               title="Reload Frame"
+              aria-label="Reload Frame"
             >
               <RotateCcw className="w-4 h-4" />
             </button>
-            <button
-              onClick={() => setIsFullscreen(!isFullscreen)}
-              className="p-1.5 rounded-lg text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white hover:bg-gray-200 dark:hover:bg-[#252A35] transition-colors cursor-pointer"
-              title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Browser'}
-            >
-              {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-            </button>
-          </div>
-        )}
+          )}
+          <button
+            type="button"
+            onClick={() => setIsFullscreen((prev) => !prev)}
+            className="p-1.5 rounded-lg text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white hover:bg-gray-200 dark:hover:bg-[#252A35] transition-colors cursor-pointer"
+            title={isFullscreen ? 'Minimize to Universe' : 'Fullscreen'}
+            aria-label={isFullscreen ? 'Minimize to Universe' : 'Fullscreen'}
+          >
+            {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+          </button>
+        </div>
       </div>
 
       {/* 2. TAB CONTENT VIEW */}
@@ -810,26 +827,6 @@ export default function AppLauncher({
               : 'hidden'
           }
         >
-          {/* Browser Address / Security Toolbar */}
-          {activeTab && (
-            <div className="px-3 py-1.5 bg-gray-50 dark:bg-[#14171E] border-b border-gray-200 dark:border-[#262A33] flex items-center justify-between gap-2 shrink-0">
-              <div className="flex items-center space-x-2 flex-1 min-w-0">
-                <span className="p-1 rounded bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 shrink-0">
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                </span>
-                <div className="flex items-center space-x-2 bg-white dark:bg-[#1F232B] border border-gray-200 dark:border-[#2E3440] px-2.5 py-1 rounded-lg flex-1 min-w-0">
-                  <span className="text-[11px] font-semibold text-gray-800 dark:text-gray-200 shrink-0">
-                    {activeTab.title}
-                  </span>
-                  <span className="text-gray-400 dark:text-gray-600">·</span>
-                  <span className="text-[11px] font-mono text-gray-500 dark:text-gray-400 truncate">
-                    {activeTab.url}
-                  </span>
-                </div>
-              </div>
-            </div>
-          )}
-
           {/* Iframe Container (all open tabs stay mounted to preserve SSO & state) */}
           <div className="relative flex-1 w-full h-full min-h-0 bg-white dark:bg-[#101216] overflow-hidden">
             {openTabs.map((tab) => {
