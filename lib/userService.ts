@@ -860,6 +860,16 @@ export async function provisionUserAndEmployee(
     console.warn('[userService] /users setDoc warning:', userErr);
   }
 
+  // 2b. Sync stripped non-PII /staffDirectory/{empId} doc for employee dropdowns
+  try {
+    await setDoc(
+      doc(dbInstance, COLLECTIONS.STAFF_DIRECTORY, empDocId),
+      buildStaffDirectoryPayload(empDocId, sanitizedPayload)
+    );
+  } catch (dirErr) {
+    console.warn('[userService] /staffDirectory setDoc warning:', dirErr);
+  }
+
   // 3. Migrate/delete old duplicate /employees/{oldId} and /users/{oldId} docs
   duplicateUserIdsToDelete.delete(canonicalUid);
   const cleanupDeletes: Promise<void>[] = [];
@@ -867,6 +877,11 @@ export async function provisionUserAndEmployee(
     cleanupDeletes.push(
       deleteDoc(doc(dbInstance, COLLECTIONS.EMPLOYEES, oldEmpId)).catch((err) => {
         console.warn(`[userService] Failed cleaning duplicate /employees/${oldEmpId}:`, err);
+      })
+    );
+    cleanupDeletes.push(
+      deleteDoc(doc(dbInstance, COLLECTIONS.STAFF_DIRECTORY, oldEmpId)).catch((err) => {
+        console.warn(`[userService] Failed cleaning duplicate /staffDirectory/${oldEmpId}:`, err);
       })
     );
   });
@@ -927,9 +942,18 @@ export async function deleteUserAndEmployeeRecord(
   if (Array.isArray(extra?.existingMatches)) {
     extra.existingMatches.forEach((rec) => {
       if (!rec) return;
-      if (rec.id) addRef(COLLECTIONS.EMPLOYEES, String(rec.id));
-      if (rec.empId) empIdCandidates.add(String(rec.empId).trim());
-      if (rec.employeeId) empIdCandidates.add(String(rec.employeeId).trim());
+      if (rec.id) {
+        addRef(COLLECTIONS.EMPLOYEES, String(rec.id));
+        addRef(COLLECTIONS.STAFF_DIRECTORY, String(rec.id));
+      }
+      if (rec.empId) {
+        empIdCandidates.add(String(rec.empId).trim());
+        addRef(COLLECTIONS.STAFF_DIRECTORY, String(rec.empId).trim());
+      }
+      if (rec.employeeId) {
+        empIdCandidates.add(String(rec.employeeId).trim());
+        addRef(COLLECTIONS.STAFF_DIRECTORY, String(rec.employeeId).trim());
+      }
       if (rec.uid) uidCandidates.add(String(rec.uid).trim());
       if (rec.authUid) uidCandidates.add(String(rec.authUid).trim());
       [rec.email, rec.officialEmail, rec.officialWorkEmail, rec.personalEmail, rec.personalEmailAddress].forEach((e) => {
@@ -942,6 +966,7 @@ export async function deleteUserAndEmployeeRecord(
   if (employeeId && employeeId.trim()) {
     const cleanEmpDocId = employeeId.trim();
     addRef(COLLECTIONS.EMPLOYEES, cleanEmpDocId);
+    addRef(COLLECTIONS.STAFF_DIRECTORY, cleanEmpDocId);
     empIdCandidates.add(cleanEmpDocId);
 
     try {
@@ -989,7 +1014,12 @@ export async function deleteUserAndEmployeeRecord(
         const coll = collection(dbInstance, collName);
         const q = clauses.length === 1 ? query(coll, clauses[0]) : query(coll, or(...clauses));
         const snap = await getDocs(q);
-        snap.forEach((docSnap) => addRef(collName, docSnap.id));
+        snap.forEach((docSnap) => {
+          addRef(collName, docSnap.id);
+          if (collName === COLLECTIONS.EMPLOYEES) {
+            addRef(COLLECTIONS.STAFF_DIRECTORY, docSnap.id);
+          }
+        });
       } catch (err) {
         console.warn(`[userService] Deletion or() lookup ${collName} warning:`, err);
       }
@@ -1009,6 +1039,121 @@ export async function deleteUserAndEmployeeRecord(
       }
     })
   );
+}
+
+export interface StaffDirectoryRecord {
+  id: string;
+  employeeId: string;
+  empId: string;
+  name: string;
+  email: string;
+  role: string;
+  assignedRole: string;
+  department: string;
+  designation: string;
+  status: string;
+  active: boolean;
+  updatedAt: string;
+}
+
+/**
+ * Builds a strictly stripped /staffDirectory document containing ONLY non-sensitive fields.
+ * Never includes salary/basic, PAN, Aadhaar, bank details, phone, address, personal email, or statutory IDs.
+ */
+export function buildStaffDirectoryPayload(empDocId: string, source: any): StaffDirectoryRecord {
+  const cleanId = String(empDocId || source?.employeeId || source?.empId || source?.id || '').trim();
+  const cleanEmpId = String(source?.employeeId || source?.empId || cleanId).trim().toUpperCase();
+  const cleanEmail = cleanSpreadsheetText(
+    source?.email || source?.officialWorkEmail || source?.workEmail || source?.officialEmail || ''
+  ).toLowerCase();
+  const cleanRole = normalizeEmployeeRole(source?.role || source?.assignedRole || 'employee');
+  const cleanAssignedRole = cleanSpreadsheetText(source?.assignedRole || source?.role || cleanRole).toLowerCase() || cleanRole;
+  const rawStatus = cleanSpreadsheetText(source?.status || 'active').toLowerCase();
+  const status = rawStatus === 'inactive' || rawStatus === 'disabled'
+    ? 'inactive'
+    : rawStatus === 'on_leave' || rawStatus === 'on leave'
+    ? 'on_leave'
+    : 'active';
+  const active = source?.active !== false && status !== 'inactive';
+
+  return {
+    id: cleanId,
+    employeeId: cleanEmpId,
+    empId: cleanEmpId,
+    name: cleanSpreadsheetText(source?.name || source?.displayName || source?.fullName || '') || cleanEmail || 'Staff Member',
+    email: cleanEmail,
+    role: cleanRole,
+    assignedRole: cleanAssignedRole,
+    department: cleanSpreadsheetText(source?.department || ''),
+    designation: cleanSpreadsheetText(source?.designation || ''),
+    status,
+    active,
+    updatedAt: new Date().toISOString()
+  };
+}
+
+/**
+ * Lightweight Owner-only backfill helper: ensures every record in /employees has an up-to-date
+ * stripped entry in /staffDirectory with zero sensitive HR fields.
+ * Performs 1 getDocs read and commits only missing/drifted entries in a single writeBatch.
+ */
+export async function backfillStaffDirectoryFromEmployees(
+  dbInstance: Firestore,
+  employeeRecords: any[]
+): Promise<number> {
+  if (!dbInstance || !Array.isArray(employeeRecords) || employeeRecords.length === 0) {
+    return 0;
+  }
+
+  try {
+    const dirSnap = await getDocs(collection(dbInstance, COLLECTIONS.STAFF_DIRECTORY));
+    const existingById = new Map<string, any>();
+    dirSnap.forEach((docSnap) => {
+      existingById.set(docSnap.id, docSnap.data());
+    });
+
+    const batch = writeBatch(dbInstance);
+    let writeCount = 0;
+
+    for (const emp of employeeRecords) {
+      if (!emp) continue;
+      const empDocId = String(emp.id || emp.empId || emp.employeeId || '').trim();
+      if (!empDocId) continue;
+
+      const desired = buildStaffDirectoryPayload(empDocId, emp);
+      if (!desired.email && !desired.name) continue;
+
+      const existing = existingById.get(empDocId);
+      const needsWrite =
+        !existing ||
+        existing.id !== desired.id ||
+        existing.employeeId !== desired.employeeId ||
+        existing.empId !== desired.empId ||
+        existing.name !== desired.name ||
+        existing.email !== desired.email ||
+        existing.role !== desired.role ||
+        existing.assignedRole !== desired.assignedRole ||
+        existing.department !== desired.department ||
+        existing.designation !== desired.designation ||
+        existing.status !== desired.status ||
+        existing.active !== desired.active ||
+        Object.keys(existing).length !== 12;
+
+      if (needsWrite && writeCount < 450) {
+        batch.set(doc(dbInstance, COLLECTIONS.STAFF_DIRECTORY, empDocId), desired);
+        writeCount += 1;
+      }
+    }
+
+    if (writeCount > 0) {
+      await batch.commit();
+      console.info(`[userService] Backfilled ${writeCount} stripped /staffDirectory record(s).`);
+    }
+    return writeCount;
+  } catch (err) {
+    console.warn('[userService] /staffDirectory backfill warning:', err);
+    return 0;
+  }
 }
 
 export const OWNER_FALLBACK_NAME = 'Solarithm Owner';

@@ -3,6 +3,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   query,
   runTransaction,
   setDoc,
@@ -16,6 +17,8 @@ import {
   reportCloudSyncError,
   withFirestoreNetworkRetry,
   withFirestoreWriteTimeout,
+  isFirestoreQuotaExceededError,
+  isTransientNetworkOrOfflineFirestoreError,
 } from './firebaseDual';
 import { getActiveSalesReps } from './employeeQueries';
 import { sanitizeFirestorePayload } from './firestoreSanitizer';
@@ -898,6 +901,27 @@ export function partitionFreshLeadsEquallyForActiveRepsPure(
  * - Queries `FRESH`, `DIDNT_RECEIVE`, and `SWITCH_OFF` leads so cooled-down retry leads are automatically
  *   released into today's pool and placed strictly at the tail end of each rep's batch (`Batch #1` .. `Batch #N`).
  */
+function isQuotaOrUnavailableFirestoreError(err: unknown): boolean {
+  if (isFirestoreQuotaExceededError(err)) return true;
+  if (isTransientNetworkOrOfflineFirestoreError(err)) return true;
+  const code =
+    err && typeof err === 'object' && 'code' in err
+      ? String((err as { code?: unknown }).code).toLowerCase()
+      : '';
+  const msg =
+    err instanceof Error
+      ? err.message.toLowerCase()
+      : String(err || '').toLowerCase();
+  return (
+    code.includes('resource-exhausted') ||
+    code.includes('unavailable') ||
+    code.includes('quota-exceeded') ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('unavailable') ||
+    msg.includes('quota')
+  );
+}
+
 export async function autoSweepStaleBatchesAndGenerateTodayBatchesFirestore(
   todayDate: string = getTodayIstDateString(),
   now: Date = new Date(),
@@ -919,14 +943,14 @@ export async function autoSweepStaleBatchesAndGenerateTodayBatchesFirestore(
 
   try {
     // 1. Single lightweight getDoc check BEFORE touching batches or leads!
-    // If activeDate === todayDate and not processing, skip autoSweep completely (0 lead scans, 0 writes).
+    // Do NOT swallow errors — if daily_state throws resource-exhausted/unavailable, abort immediately.
     const dailyStateSnap = await withFirestoreNetworkRetry(
-      () => getDoc(dailyStateRef).catch(() => null),
+      () => getDoc(dailyStateRef),
       1500
     );
     clearCloudSyncError();
 
-    const remoteDailyState = dailyStateSnap?.exists()
+    const remoteDailyState = dailyStateSnap.exists()
       ? (dailyStateSnap.data() as DailyStateMetaDocument)
       : loadLocalDailyStateMeta();
 
@@ -955,6 +979,46 @@ export async function autoSweepStaleBatchesAndGenerateTodayBatchesFirestore(
       now.getTime() - new Date(remoteDailyState.lastResetAt).getTime() < 10000
     ) {
       return null;
+    }
+
+    // 1b. Single lightweight limit(1) probe on today's batches BEFORE scanning all batches or active reps.
+    // If today's batches already exist (e.g. created by standalone Reach), stamp daily_state (1 write) and exit!
+    if (!forceRegenerate) {
+      const quickTodaySnap = await withFirestoreNetworkRetry(
+        () =>
+          getDocs(
+            query(
+              collection(db, 'batches'),
+              where('date', '==', todayDate),
+              limit(1)
+            )
+          ),
+        1500
+      );
+
+      if (!quickTodaySnap.empty) {
+        const docSnap = quickTodaySnap.docs[0];
+        const raw = docSnap.data() as DailyBatchDocument;
+        if (raw && !isLegacyMockBatch(raw) && raw.status !== 'CLOSED') {
+          const syncedState: DailyStateMetaDocument = {
+            activeDate: todayDate,
+            isProcessing: false,
+            lastResetAt: remoteDailyState?.lastResetAt || nowIso,
+          };
+          saveLocalDailyStateMeta(syncedState);
+          if (remoteDailyState?.activeDate !== todayDate) {
+            await setDoc(dailyStateRef, syncedState, { merge: true }).catch(() => {});
+          }
+          return {
+            batches: [],
+            todayBatches: [],
+            freshLeads: [],
+            activeRepCount: 0,
+            changed: false,
+            skipped: true,
+          };
+        }
+      }
     }
 
     const [activeReps, batchesSnap] = await withFirestoreNetworkRetry(
@@ -1065,6 +1129,7 @@ export async function autoSweepStaleBatchesAndGenerateTodayBatchesFirestore(
     saveLocalDailyStateMeta(processingState);
 
     let partitionedResult: EqualDailyBatchPartitionResult | null = null;
+    let abortedDueToQuotaOrOffline = false;
     try {
       // 3. Read ONLY:
       //    - FRESH / REVIVED_FRESH candidate pool (to build the 3 leadIds arrays in batches/{batchId})
@@ -1089,13 +1154,19 @@ export async function autoSweepStaleBatchesAndGenerateTodayBatchesFirestore(
                 collection(db, 'leads'),
                 where('cooldownUntil', '<=', nowIso)
               )
-            ).catch(() => null),
+            ).catch((err) => {
+              if (isQuotaOrUnavailableFirestoreError(err)) throw err;
+              return null;
+            }),
             getDocs(
               query(
                 collection(db, 'leads'),
                 where('recycleEligibleAt', '<=', nowIso)
               )
-            ).catch(() => null),
+            ).catch((err) => {
+              if (isQuotaOrUnavailableFirestoreError(err)) throw err;
+              return null;
+            }),
           ]),
         1500
       );
@@ -1214,15 +1285,22 @@ export async function autoSweepStaleBatchesAndGenerateTodayBatchesFirestore(
           await yieldChunk();
         }
       }
+    } catch (innerErr) {
+      if (isQuotaOrUnavailableFirestoreError(innerErr)) {
+        abortedDueToQuotaOrOffline = true;
+      }
+      throw innerErr;
     } finally {
-      // Release atomic daily_state lock even if a mid-sweep write fails
-      const completedState: DailyStateMetaDocument = {
-        activeDate: todayDate,
-        isProcessing: false,
-        lastResetAt: nowIso,
-      };
-      saveLocalDailyStateMeta(completedState);
-      await setDoc(dailyStateRef, completedState, { merge: true }).catch(() => {});
+      // Release atomic daily_state lock unless aborted by quota exhaustion/offline
+      if (!abortedDueToQuotaOrOffline) {
+        const completedState: DailyStateMetaDocument = {
+          activeDate: todayDate,
+          isProcessing: false,
+          lastResetAt: nowIso,
+        };
+        saveLocalDailyStateMeta(completedState);
+        await setDoc(dailyStateRef, completedState, { merge: true }).catch(() => {});
+      }
     }
 
     return {

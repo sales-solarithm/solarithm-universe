@@ -147,17 +147,7 @@ export function normalizeCompanySettings(raw: any): CompanySettings {
 }
 
 export function getInitialCompanySettings(): CompanySettings {
-  const defaults = defaultCompanySettings();
-  if (typeof window === 'undefined') return defaults;
-  try {
-    const raw = localStorage.getItem(COMPANY_STORAGE_KEYS.companySettings);
-    if (!raw) return defaults;
-    const parsed = JSON.parse(raw);
-    return normalizeCompanySettings(parsed);
-  } catch (err) {
-    console.warn('Failed to parse company settings from localStorage:', err);
-    return defaults;
-  }
+  return companySettingsStore?.companySettings || defaultCompanySettings();
 }
 
 interface CompanySettingsStoreState {
@@ -166,7 +156,7 @@ interface CompanySettingsStoreState {
 }
 
 let companySettingsStore: CompanySettingsStoreState = {
-  companySettings: getInitialCompanySettings(),
+  companySettings: defaultCompanySettings(),
   isLoading: true
 };
 
@@ -205,9 +195,6 @@ function attachCompanySettingsListener() {
         if (snap.exists()) {
           const normalized = normalizeCompanySettings(snap.data());
           companySettingsStore = { companySettings: normalized, isLoading: false };
-          try {
-            localStorage.setItem(COMPANY_STORAGE_KEYS.companySettings, JSON.stringify(normalized));
-          } catch {}
         } else {
           companySettingsStore = { ...companySettingsStore, isLoading: false };
         }
@@ -240,7 +227,7 @@ function subscribeCompanySettingsStore(listener: () => void): () => void {
         if (!nextUid) {
           companyCurrentUid = null;
           detachCompanySettingsListener();
-          companySettingsStore = { ...companySettingsStore, isLoading: false };
+          companySettingsStore = { companySettings: defaultCompanySettings(), isLoading: false };
           notifyCompanySettingsSubscribers();
           return;
         }
@@ -292,7 +279,7 @@ export function useCompanySettings() {
     };
   }, []);
 
-  // 3. Save company settings to BOTH Firestore (/metadata/companySettings) and localStorage
+  // 3. Save company settings in RAM and persist to Firestore (/metadata/companySettings)
   const saveCompanySettings = useCallback(async (newSettings: CompanySettings) => {
     const sanitized = normalizeCompanySettings({
       ...newSettings,
@@ -302,10 +289,11 @@ export function useCompanySettings() {
     companySettingsStore = { ...companySettingsStore, companySettings: sanitized };
     notifyCompanySettingsSubscribers();
 
-    try {
-      localStorage.setItem(COMPANY_STORAGE_KEYS.companySettings, JSON.stringify(sanitized));
-      window.dispatchEvent(new CustomEvent('solarithm_company_settings_changed', { detail: sanitized }));
-    } catch {}
+    if (typeof window !== 'undefined') {
+      try {
+        window.dispatchEvent(new CustomEvent('solarithm_company_settings_changed', { detail: sanitized }));
+      } catch {}
+    }
 
     if (db) {
       try {

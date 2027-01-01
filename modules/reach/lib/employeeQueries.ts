@@ -191,39 +191,21 @@ export async function getActiveSalesReps(
   if (hasLiveFirebaseKey) {
     try {
       const fetchTask = (async () => {
-        const [empSnap, userSnap, appRegistry] = await Promise.all([
+        const [dirSnap, appRegistry] = await Promise.all([
           getDocs(
             query(
-              collection(adminDb, 'employees'),
-              where('status', 'in', ['ACTIVE', 'active'])
-            )
-          ),
-          getDocs(
-            query(
-              collection(adminDb, 'users'),
+              collection(adminDb, 'staffDirectory'),
               where('status', 'in', ['ACTIVE', 'active'])
             )
           ),
           options?.appRegistry !== undefined
             ? Promise.resolve(options.appRegistry)
-            : fetchReachAppRegistry(),
+            : fetchReachAppRegistry().catch(() => null),
         ]);
 
-        // Important: pass `/users` records first and `/employees` records second so canonical `/employees` HR fields take precedence on merge
         const combinedRecords: Partial<NexusEmployeeRecord>[] = [];
 
-        userSnap.forEach((docSnap) => {
-          const data = docSnap.data() as NexusEmployeeRecord;
-          combinedRecords.push({
-            ...data,
-            id: docSnap.id,
-            employeeId: String(data.employeeId || data.empId || docSnap.id)
-              .trim()
-              .toUpperCase(),
-          });
-        });
-
-        empSnap.forEach((docSnap) => {
+        dirSnap.forEach((docSnap) => {
           const data = docSnap.data() as NexusEmployeeRecord;
           combinedRecords.push({
             ...data,
@@ -249,7 +231,7 @@ export async function getActiveSalesReps(
         return liveResult;
       }
     } catch {
-      // Fallback to canonical Nexus directory if Firestore is offline
+      // Fallback to canonical Nexus directory if Firestore is offline or restricted
     }
   }
 

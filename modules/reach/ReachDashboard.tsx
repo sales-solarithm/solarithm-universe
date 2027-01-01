@@ -446,6 +446,7 @@ function ReachDashboardInner() {
         let nextBatches: BatchRecord[] = [];
         let nextCounts: OwnerMetricStripData | null = null;
         let nextRepCount = activeSalesRepCount;
+        let batchesReadSucceeded = false;
         const thirtyDaysAgoIst = getIstDateDaysAgo(todayIst, 30);
 
         await Promise.allSettled([
@@ -469,7 +470,8 @@ function ReachDashboardInner() {
               setActiveSalesRepCount(reps.length);
             }
           }),
-          fetchAllBatchesFromServerFirestore().then((serverBatches) => {
+          fetchAllBatchesFromServerFirestore({ throwOnError: true }).then((serverBatches) => {
+            batchesReadSucceeded = true;
             nextBatches = serverBatches;
             if (isMounted && serverBatches.length > 0) {
               setBatches(serverBatches);
@@ -477,28 +479,39 @@ function ReachDashboardInner() {
           }),
         ]);
 
-        // Single getDoc check on system_meta/daily_state inside autoSweep:
-        // skips completely (0 lead reads, 0 writes) if activeDate === todayIst!
-        const sweepResult = await autoSweepStaleBatchesAndGenerateTodayBatchesFirestore(
-          todayIst,
-          new Date(),
-          universeUsersRef.current
+        const hasTodayActiveBatches = nextBatches.some(
+          (b) =>
+            b.date === todayIst &&
+            b.status !== 'CLOSED' &&
+            !isLegacyMockBatch(b)
         );
-        if (isMounted && sweepResult && !sweepResult.skipped) {
-          if (sweepResult.activeRepCount > 0) {
-            nextRepCount = sweepResult.activeRepCount;
-            setActiveSalesRepCount(sweepResult.activeRepCount);
-          }
-          if (sweepResult.todayBatches.length > 0) {
-            const cleanTodayBatches = sweepResult.todayBatches
-              .filter((b) => !isLegacyMockBatch(b))
-              .sort((a, b) => a.batchNumber - b.batchNumber);
-            nextBatches = cleanTodayBatches;
-            setBatches(cleanTodayBatches);
-          }
-          if (sweepResult.changed) {
-            const refreshedCounts = await refreshServerMetrics(todayIst);
-            if (refreshedCounts) nextCounts = refreshedCounts;
+
+        // NEVER run Daily Batch Reset if:
+        //  1. Reading batches failed (e.g. resource-exhausted / unavailable), OR
+        //  2. Today's active batches already exist in solarithm-tools-370ed.
+        // Inside autoSweep, daily_state & a limit(1) batches probe also double-check before any writes.
+        if (batchesReadSucceeded && !hasTodayActiveBatches) {
+          const sweepResult = await autoSweepStaleBatchesAndGenerateTodayBatchesFirestore(
+            todayIst,
+            new Date(),
+            universeUsersRef.current
+          );
+          if (isMounted && sweepResult && !sweepResult.skipped) {
+            if (sweepResult.activeRepCount > 0) {
+              nextRepCount = sweepResult.activeRepCount;
+              setActiveSalesRepCount(sweepResult.activeRepCount);
+            }
+            if (sweepResult.todayBatches.length > 0) {
+              const cleanTodayBatches = sweepResult.todayBatches
+                .filter((b) => !isLegacyMockBatch(b))
+                .sort((a, b) => a.batchNumber - b.batchNumber);
+              nextBatches = cleanTodayBatches;
+              setBatches(cleanTodayBatches);
+            }
+            if (sweepResult.changed) {
+              const refreshedCounts = await refreshServerMetrics(todayIst);
+              if (refreshedCounts) nextCounts = refreshedCounts;
+            }
           }
         }
 
@@ -1274,14 +1287,16 @@ function ReachDashboardInner() {
           new Date(),
           universeUsers
         ).then((res) => {
-          if (!res) return;
+          if (!res || res.skipped) return;
           if (res.activeRepCount > 0) {
             setActiveSalesRepCount(res.activeRepCount);
           }
-          const cleanToday = res.todayBatches
-            .filter((b) => !isLegacyMockBatch(b))
-            .sort((a, b) => a.batchNumber - b.batchNumber);
-          setBatches(cleanToday);
+          if (res.todayBatches.length > 0) {
+            const cleanToday = res.todayBatches
+              .filter((b) => !isLegacyMockBatch(b))
+              .sort((a, b) => a.batchNumber - b.batchNumber);
+            setBatches(cleanToday);
+          }
           void refreshServerMetrics(currentIst);
         });
       }

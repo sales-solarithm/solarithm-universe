@@ -332,13 +332,116 @@ export function escapeAttr(str: any): string {
   return escapeHtml(str).replace(/\n/g, '&#10;');
 }
 
-export function generateNextInvoiceNumber(current: string): string {
-  const m = String(current || '').match(/^(.*?)(\d+)$/);
-  if (!m) return current + '-1';
+function resolveInvoiceTargetYear(targetDateOrYear?: string | number | Date): number | null {
+  if (typeof targetDateOrYear === 'number' && Number.isInteger(targetDateOrYear) && targetDateOrYear >= 2000 && targetDateOrYear <= 2100) {
+    return targetDateOrYear;
+  }
+  if (targetDateOrYear instanceof Date && !isNaN(targetDateOrYear.getTime())) {
+    return targetDateOrYear.getFullYear();
+  }
+  if (typeof targetDateOrYear === 'string' && targetDateOrYear.trim()) {
+    const trimmed = targetDateOrYear.trim();
+    const yearPrefixMatch = trimmed.match(/^(\d{4})(?:[-/]|$)/);
+    if (yearPrefixMatch) {
+      return parseInt(yearPrefixMatch[1], 10);
+    }
+    const parsed = parseSafeDate(trimmed);
+    if (parsed && !isNaN(parsed.getTime())) {
+      return parsed.getFullYear();
+    }
+  }
+  return null;
+}
+
+function getMaxSequenceForPrefixYear(
+  existingInvoices: Partial<InvoiceData>[] | undefined,
+  prefix: string,
+  year: number,
+  sep: string
+): number {
+  if (!Array.isArray(existingInvoices) || existingInvoices.length === 0) return 0;
+  const targetHead = `${prefix}${year}${sep}`.toUpperCase();
+  let maxSeq = 0;
+  for (const inv of existingInvoices) {
+    const no = String(inv?.invNo || '').trim().toUpperCase();
+    if (!no.startsWith(targetHead)) continue;
+    const seq = extractInvoiceSequenceNumber(no);
+    if (seq > maxSeq) maxSeq = seq;
+  }
+  return maxSeq;
+}
+
+/**
+ * Generates the next invoice number after `current`.
+ * Supports automatic year rollover (e.g. IN-SRD-2026-38 -> IN-SRD-2027-01, or maxSeqIn2027 + 1 if 2027 invoices exist).
+ */
+export function generateNextInvoiceNumber(
+  current: string,
+  targetDateOrYear?: string | number | Date,
+  existingInvoices?: Partial<InvoiceData>[]
+): string {
+  const raw = String(current || '').trim();
+  const yearMatch = raw.match(/^(.*?)(\d{4})([^\d]+)(\d+)$/);
+  if (yearMatch) {
+    const prefix = yearMatch[1];
+    const currentYear = parseInt(yearMatch[2], 10);
+    const sep = yearMatch[3];
+    const numStr = yearMatch[4];
+    const padLen = Math.max(numStr.length, 2);
+    const resolvedTargetYear = resolveInvoiceTargetYear(targetDateOrYear) ?? new Date().getFullYear();
+
+    if (resolvedTargetYear !== currentYear) {
+      const maxInTarget = getMaxSequenceForPrefixYear(existingInvoices, prefix, resolvedTargetYear, sep);
+      return `${prefix}${resolvedTargetYear}${sep}${String(maxInTarget + 1).padStart(padLen, '0')}`;
+    }
+
+    const currentSeq = parseInt(numStr, 10);
+    const maxInYear = getMaxSequenceForPrefixYear(existingInvoices, prefix, currentYear, sep);
+    const nextSeq = Math.max(currentSeq, maxInYear) + 1;
+    return `${prefix}${currentYear}${sep}${String(nextSeq).padStart(padLen, '0')}`;
+  }
+
+  const m = raw.match(/^(.*?)(\d+)$/);
+  if (!m) return raw + '-1';
   const prefix = m[1];
   const numStr = m[2];
   const next = (parseInt(numStr, 10) + 1).toString().padStart(numStr.length, '0');
   return prefix + next;
+}
+
+/**
+ * Resolves the next available invoice number for a new untouched draft given a target invoice date or year.
+ * Unlike generateNextInvoiceNumber(), this does NOT increment `currentNext` if it already matches the target year.
+ */
+export function resolveNextInvoiceNumberForYear(
+  currentNext: string,
+  isGst: boolean,
+  targetDateOrYear?: string | number | Date,
+  existingInvoices?: Partial<InvoiceData>[]
+): string {
+  const resolvedYear = resolveInvoiceTargetYear(targetDateOrYear) ?? new Date().getFullYear();
+  const fallbackPrefix = isGst ? 'IN-SRD-' : 'BILL-SRD-';
+  const raw = String(currentNext || '').trim() || `${fallbackPrefix}${resolvedYear}-01`;
+  const yearMatch = raw.match(/^(.*?)(\d{4})([^\d]+)(\d+)$/);
+
+  if (!yearMatch) {
+    const maxInYear = getMaxSequenceForPrefixYear(existingInvoices, fallbackPrefix, resolvedYear, '-');
+    return `${fallbackPrefix}${resolvedYear}-${String(maxInYear + 1).padStart(2, '0')}`;
+  }
+
+  const prefix = yearMatch[1];
+  const currentYear = parseInt(yearMatch[2], 10);
+  const sep = yearMatch[3];
+  const numStr = yearMatch[4];
+  const padLen = Math.max(numStr.length, 2);
+
+  const maxInTarget = getMaxSequenceForPrefixYear(existingInvoices, prefix, resolvedYear, sep);
+  if (resolvedYear !== currentYear) {
+    return `${prefix}${resolvedYear}${sep}${String(maxInTarget + 1).padStart(padLen, '0')}`;
+  }
+
+  const candidateSeq = Math.max(parseInt(numStr, 10), maxInTarget + 1);
+  return `${prefix}${currentYear}${sep}${String(candidateSeq).padStart(padLen, '0')}`;
 }
 
 export interface ClientGSTRule {

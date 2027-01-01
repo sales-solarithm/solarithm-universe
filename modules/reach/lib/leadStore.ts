@@ -252,7 +252,9 @@ export async function fetchAllLeadsFromServerFirestore(): Promise<LeadRecord[]> 
 /**
  * Fetches all batches directly from the live Cloud Firestore server (`getDocs` with `memoryLocalCache()` + 1.5s retry).
  */
-export async function fetchAllBatchesFromServerFirestore(): Promise<BatchRecord[]> {
+export async function fetchAllBatchesFromServerFirestore(options?: {
+  throwOnError?: boolean;
+}): Promise<BatchRecord[]> {
   if (!hasLiveReachFirebaseConfig()) return [];
   try {
     const snap = await withFirestoreNetworkRetry(
@@ -278,6 +280,9 @@ export async function fetchAllBatchesFromServerFirestore(): Promise<BatchRecord[
     return list.sort((a, b) => a.batchNumber - b.batchNumber);
   } catch (err) {
     reportCloudSyncError(err, 'Fetch Batches from Cloud DB');
+    if (options?.throwOnError) {
+      throw err;
+    }
     return [];
   }
 }
