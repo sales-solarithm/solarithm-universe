@@ -188,6 +188,7 @@ export default function DashboardPage() {
   const [users, setUsers] = useState<any[]>([]);
   const [proposals, setProposals] = useState<any[]>([]);
   const [salaryHistory, setSalaryHistory] = useState<any[]>([]);
+  const [invoiceFollowups, setInvoiceFollowups] = useState<any[]>([]);
   const [operationalExpenses, setOperationalExpenses] = useState<any[]>([]);
   const [operationalIncomes, setOperationalIncomes] = useState<any[]>([]);
   const [changeRequests, setChangeRequests] = useState<any[]>([]);
@@ -268,6 +269,7 @@ export default function DashboardPage() {
     setUsers([]);
     setProposals([]);
     setSalaryHistory([]);
+    setInvoiceFollowups([]);
     setOperationalExpenses([]);
     setOperationalIncomes([]);
     setChangeRequests([]);
@@ -382,6 +384,7 @@ export default function DashboardPage() {
     let unsubscribeDepartments: (() => void) | undefined;
     let unsubscribeScopes: (() => void) | undefined;
     let unsubscribeApps: (() => void) | undefined;
+    let unsubscribeInvoiceFollowups: (() => void) | undefined;
 
     try {
       // 1. Registered Apps Sync (All authenticated users: Executive + Employees)
@@ -659,6 +662,11 @@ export default function DashboardPage() {
           const list = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() })) as any;
           setCachedDepartments(list);
         }, (err) => console.warn("Firestore departments listener notice:", err));
+
+        unsubscribeInvoiceFollowups = onSnapshot(collection(db, COLLECTIONS.INVOICE_FOLLOWUPS), (snapshot) => {
+          const list = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
+          setInvoiceFollowups(list);
+        }, (err) => console.warn("Firestore invoiceFollowups listener notice:", err));
       } else {
         // ======================================================================
         // BRANCH B: Non-Owner Employees (Strictly Scoped; Zero Owner Collections)
@@ -669,6 +677,7 @@ export default function DashboardPage() {
         setOperationalExpenses([]);
         setOperationalIncomes([]);
         setPasswordApprovals([]);
+        setInvoiceFollowups([]);
 
         // Shared stripped staff directory (12 non-sensitive fields only) + own /employees record ONLY
         let directoryDocs: any[] = [];
@@ -895,6 +904,7 @@ export default function DashboardPage() {
       if (unsubscribeDepartments) unsubscribeDepartments();
       if (unsubscribeScopes) unsubscribeScopes();
       if (unsubscribeApps) unsubscribeApps();
+      if (unsubscribeInvoiceFollowups) unsubscribeInvoiceFollowups();
     };
   }, [
     authStatus,
@@ -2502,6 +2512,7 @@ export default function DashboardPage() {
                 clients={clients}
                 salaryHistory={salaryHistory}
                 invoices={invoices}
+                invoiceFollowups={invoiceFollowups}
                 pendingApprovalsCount={pendingApprovalsCount}
                 selectedMonth={selectedMonth}
                 selectedYear={selectedYear}
@@ -2572,6 +2583,7 @@ export default function DashboardPage() {
                   projects={financialProjects.length > 0 ? financialProjects : (projects || [])} 
                   pricingRules={pricingRules || []} 
                   users={users || []} 
+                  invoiceFollowups={invoiceFollowups}
                 />
               )}
 

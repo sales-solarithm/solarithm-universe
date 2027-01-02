@@ -20,6 +20,7 @@ export const COLLECTIONS = {
   PRICING_CATEGORIES: 'pricingCategories',
   COMMISSION_RULES: 'commissionRules',
   INVOICES: 'invoices',
+  INVOICE_FOLLOWUPS: 'invoiceFollowups',
   INCOMES: 'incomes',
   EXPENSES: 'expenses',
   DEPARTMENTS: 'departments',
@@ -467,6 +468,41 @@ export interface InvoiceDocument {
   packagePlanId?: string;
   createdAt?: any;
   updatedAt?: any;
+}
+
+export const INVOICE_FOLLOWUP_DISPOSITIONS = [
+  "Didn't Receive",
+  'Switched Off',
+  'Promised to Pay',
+  'In Discussion',
+  'Call Back Later',
+  'Payment Dispute / Query'
+] as const;
+
+export type InvoiceFollowupDisposition = (typeof INVOICE_FOLLOWUP_DISPOSITIONS)[number];
+
+export interface InvoiceFollowupHistoryItem {
+  calledAt: string;
+  calledDate: string; // YYYY-MM-DD
+  disposition: InvoiceFollowupDisposition | string;
+  note: string;
+  calledBy: string;
+}
+
+export interface InvoiceFollowupDocument {
+  id?: string;
+  clientId: string | null;
+  clientName: string;
+  salesPersonEmail: string;
+  totalCalls: number;
+  todayCallsCount: number;
+  lastCalledDate: string; // YYYY-MM-DD
+  lastCalledAt: string; // ISO string
+  lastDisposition: InvoiceFollowupDisposition | string;
+  lastNote: string;
+  nextFollowUpDate?: string | null;
+  history: InvoiceFollowupHistoryItem[];
+  updatedAt?: string;
 }
 
 export interface SalarySlipDocument {

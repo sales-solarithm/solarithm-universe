@@ -116,6 +116,46 @@ service cloud.firestore {
       allow create, update, delete: if isValidId(id) && isOwner();
     }
 
+    match /invoiceFollowups/{id} {
+      allow list: if isOwner() || (
+        isActiveEmployee() &&
+        hasAuthEmail() &&
+        resource.data.get('salesPersonEmail', '') == authEmailLower()
+      );
+      allow get: if isValidId(id) && (
+        isOwner() || (
+          isActiveEmployee() &&
+          hasAuthEmail() &&
+          (
+            resource.data.get('salesPersonEmail', '') == authEmailLower() ||
+            ('salesPersonEmail' in resource.data && resource.data.salesPersonEmail is string && resource.data.salesPersonEmail.lower() == authEmailLower())
+          )
+        )
+      );
+      allow create: if isValidId(id) && (
+        isOwner() || (
+          isActiveEmployee() &&
+          hasAuthEmail() &&
+          ('salesPersonEmail' in request.resource.data) &&
+          request.resource.data.salesPersonEmail is string &&
+          request.resource.data.salesPersonEmail.lower() == authEmailLower()
+        )
+      );
+      allow update: if isValidId(id) && (
+        isOwner() || (
+          isActiveEmployee() &&
+          hasAuthEmail() &&
+          ('salesPersonEmail' in resource.data) &&
+          resource.data.salesPersonEmail is string &&
+          resource.data.salesPersonEmail.lower() == authEmailLower() &&
+          ('salesPersonEmail' in request.resource.data) &&
+          request.resource.data.salesPersonEmail is string &&
+          request.resource.data.salesPersonEmail.lower() == authEmailLower()
+        )
+      );
+      allow delete: if isValidId(id) && isOwner();
+    }
+
     match /pricingRules/{id} {
       allow list: if isOwner();
       allow get, create, update, delete: if isValidId(id) && isOwner();

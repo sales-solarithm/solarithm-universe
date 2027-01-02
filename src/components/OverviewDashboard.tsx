@@ -32,6 +32,139 @@ import {
   findMatchingInvoicesIndexed,
   resolveProjectPaymentStatusIndexed,
 } from '@/src/lib/projectUtils';
+import OverviewIndiaMap from '@/src/components/OverviewIndiaMap';
+import { OutstandingCollectionsModal } from '@/src/components/InvoiceFollowupModals';
+import { buildUnpaidCollectionGroups } from '@/src/lib/invoiceFollowupUtils';
+
+interface FinancialPeriodInfo {
+  fyStartYear: number;
+  fyLabel: string;
+  fyShortLabel: string;
+  quarter: 1 | 2 | 3 | 4;
+  quarterLabel: string;
+}
+
+/**
+ * Indian Financial Year & Quarter resolver (Apr 1 - Mar 31):
+ * - Q1: Apr, May, Jun (months 3, 4, 5)
+ * - Q2: Jul, Aug, Sep (months 6, 7, 8)
+ * - Q3: Oct, Nov, Dec (months 9, 10, 11)
+ * - Q4: Jan, Feb, Mar (months 0, 1, 2)
+ */
+function getFinancialPeriod(date: Date): FinancialPeriodInfo {
+  const year = date.getFullYear();
+  const month = date.getMonth();
+  const fyStartYear = month >= 3 ? year : year - 1;
+  const startYY = String(fyStartYear % 100).padStart(2, '0');
+  const endYY = String((fyStartYear + 1) % 100).padStart(2, '0');
+  const quarter: 1 | 2 | 3 | 4 =
+    month >= 3 && month <= 5
+      ? 1
+      : month >= 6 && month <= 8
+      ? 2
+      : month >= 9 && month <= 11
+      ? 3
+      : 4;
+  const fyShortLabel = `FY${startYY}-${endYY}`;
+  return {
+    fyStartYear,
+    fyLabel: `FY ${fyStartYear}-${endYY}`,
+    fyShortLabel,
+    quarter,
+    quarterLabel: `Q${quarter} ${fyShortLabel}`,
+  };
+}
+
+function getFyLabelsFromStartYear(fyStartYear: number): { fyLabel: string; fyShortLabel: string } {
+  const startYY = String(fyStartYear % 100).padStart(2, '0');
+  const endYY = String((fyStartYear + 1) % 100).padStart(2, '0');
+  return {
+    fyLabel: `FY ${fyStartYear}-${endYY}`,
+    fyShortLabel: `FY${startYY}-${endYY}`,
+  };
+}
+
+function isCommissionExpenseRecord(exp: any): boolean {
+  const cat = String(exp?.category || exp?.tag || exp?.type || exp?.expenseCategory || '').toLowerCase();
+  const desc = String(
+    exp?.title || exp?.name || exp?.description || exp?.notes || exp?.remark || exp?.note || ''
+  ).toLowerCase();
+  return (
+    cat.includes('commission') ||
+    cat.includes('incentive') ||
+    cat.includes('invoice payout') ||
+    cat.includes('project payout') ||
+    desc.includes('commission') ||
+    desc.includes('incentive') ||
+    desc.includes('invoice payout') ||
+    desc.includes('designer commission') ||
+    desc.includes('sales commission')
+  );
+}
+
+function extractNonCommissionPayrollRecord(
+  rec: any,
+  fallbackYear: number,
+  fallbackMonth: number
+): { year: number; month: number; amount: number } | null {
+  const basic = safeNumber(rec?.basicPay ?? rec?.earnings?.basic ?? rec?.baseSalary ?? rec?.basicSalary);
+  const allowances =
+    safeNumber(
+      rec?.allowances ??
+        rec?.earnings?.allowances ??
+        rec?.earnings?.otherAllowance ??
+        rec?.earnings?.othAllow ??
+        0
+    ) +
+    safeNumber(rec?.earnings?.hra ?? 0) +
+    safeNumber(rec?.earnings?.conveyance ?? 0) +
+    safeNumber(rec?.earnings?.da ?? 0);
+  const bonus = safeNumber(rec?.bonus ?? rec?.earnings?.bonus ?? 0);
+  let nonCommPayroll = basic + allowances + bonus;
+
+  if (
+    nonCommPayroll === 0 &&
+    (rec?.gross || rec?.grossEarnings || rec?.grossSalary || rec?.netPayable || rec?.net)
+  ) {
+    const gross = safeNumber(rec?.gross ?? rec?.grossEarnings ?? rec?.grossSalary ?? rec?.netPayable ?? rec?.net);
+    const comm = safeNumber(rec?.earnings?.incentive ?? rec?.commissions ?? rec?.incentive ?? 0);
+    nonCommPayroll = Math.max(0, gross - comm);
+  }
+
+  if (nonCommPayroll <= 0) return null;
+
+  const d = parseSafeDate(rec?.paymentDate || rec?.date || rec?.createdAt || rec?.timestamp);
+  let rYear = d ? d.getFullYear() : fallbackYear;
+  let rMonth = d ? d.getMonth() : fallbackMonth;
+
+  if (rec?.year && !isNaN(Number(rec.year))) {
+    rYear = Number(rec.year);
+  } else if (rec?.fy || rec?.financialYear) {
+    const fyStr = String(rec.fy || rec.financialYear);
+    const m = fyStr.match(/(\d{4})/);
+    if (m) rYear = parseInt(m[1], 10);
+  }
+
+  if (rec?.month !== undefined && rec?.month !== null) {
+    if (typeof rec.month === 'number') {
+      rMonth = rec.month;
+    } else if (typeof rec.month === 'string') {
+      const pm = parseInt(rec.month, 10);
+      if (!isNaN(pm)) {
+        rMonth = pm;
+      } else {
+        const mNames = [
+          'january', 'february', 'march', 'april', 'may', 'june',
+          'july', 'august', 'september', 'october', 'november', 'december',
+        ];
+        const idx = mNames.indexOf(rec.month.toLowerCase().trim());
+        if (idx !== -1) rMonth = idx;
+      }
+    }
+  }
+
+  return { year: rYear, month: rMonth, amount: nonCommPayroll };
+}
 
 interface OverviewDashboardProps {
   financialProjects: any[];
@@ -41,6 +174,7 @@ interface OverviewDashboardProps {
   clients: any[];
   salaryHistory: any[];
   invoices: any[];
+  invoiceFollowups?: any[];
   pendingApprovalsCount: number;
   selectedMonth: string;
   selectedYear: string;
@@ -59,6 +193,7 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
   clients,
   salaryHistory,
   invoices,
+  invoiceFollowups = [],
   pendingApprovalsCount,
   selectedMonth,
   selectedYear,
@@ -66,6 +201,7 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
   theme,
   onNavigateToApprovals,
   renderTimeFilterControls,
+  getEmployeeName,
 }: OverviewDashboardProps) {
   type MetricPeriod = 'monthly' | 'quarterly' | 'yearly' | 'lastYear' | 'all';
   const [revenuePeriod, setRevenuePeriod] = useState<MetricPeriod>('monthly');
@@ -74,6 +210,17 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
   const [capacityPeriod, setCapacityPeriod] = useState<MetricPeriod>('monthly');
   const [netProfitPeriod, setNetProfitPeriod] = useState<MetricPeriod>('monthly');
   const [avgCostPeriod, setAvgCostPeriod] = useState<MetricPeriod>('monthly');
+  const [isCollectionsModalOpen, setIsCollectionsModalOpen] = useState(false);
+
+  const unpaidCollectionGroups = useMemo(
+    () => buildUnpaidCollectionGroups(invoices, invoiceFollowups, clients, getEmployeeName),
+    [invoices, invoiceFollowups, clients, getEmployeeName]
+  );
+
+  const followedUpClientsCount = useMemo(
+    () => unpaidCollectionGroups.filter((g) => g.followup && g.followup.totalCalls > 0).length,
+    [unpaidCollectionGroups]
+  );
 
   // Filter out cancelled invoices once for accurate status & financial reconciliation
   const activeInvoices = useMemo(() => {
@@ -520,12 +667,12 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
     };
   }, [filteredFinancialProjects, financialProjects, operationalExpenses, reconciledRevenue, clients, salaryHistory, selectedYear, selectedMonth]);
 
-  const currentYearNum = new Date().getFullYear();
-  const currentQuarterNum = Math.floor(new Date().getMonth() / 3) + 1;
-
   const strictlyActiveMonth = useMemo(() => {
-    return selectedMonth !== 'all' ? Number(selectedMonth) : new Date().getMonth();
-  }, [selectedMonth]);
+    const now = new Date();
+    if (selectedMonth !== 'all') return Number(selectedMonth);
+    if (selectedYear !== 'all' && Number(selectedYear) !== now.getFullYear()) return 11;
+    return now.getMonth();
+  }, [selectedMonth, selectedYear]);
 
   const strictlyActiveYear = useMemo(() => {
     return selectedYear !== 'all' ? Number(selectedYear) : new Date().getFullYear();
@@ -533,34 +680,34 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
 
   const strictlyActiveMonthName = useMemo(() => {
     const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    return monthNames[strictlyActiveMonth] || 'Active Month';
-  }, [strictlyActiveMonth]);
+    const yy = String(strictlyActiveYear % 100).padStart(2, '0');
+    return `${monthNames[strictlyActiveMonth] || 'Month'} '${yy}`;
+  }, [strictlyActiveMonth, strictlyActiveYear]);
 
-  const activeQuarter = Math.floor(strictlyActiveMonth / 3);
-  const activeQuarterNum = activeQuarter + 1;
-
-  const lastCalendarYear = currentYearNum - 1;
-
-  const getPeriodLabel = useCallback(
-    (period: MetricPeriod, suffix?: string): string => {
-      const base =
-        period === 'monthly'
-          ? strictlyActiveMonthName
-          : period === 'quarterly'
-          ? `Q${activeQuarterNum}`
-          : period === 'yearly'
-          ? `${strictlyActiveYear}`
-          : period === 'lastYear'
-          ? `${lastCalendarYear}`
-          : 'All-Time';
-      return suffix ? `${base} ${suffix}` : base;
-    },
-    [strictlyActiveMonthName, activeQuarterNum, strictlyActiveYear, lastCalendarYear]
+  const activeFinancialPeriod = useMemo(
+    () => getFinancialPeriod(new Date(strictlyActiveYear, strictlyActiveMonth, 1)),
+    [strictlyActiveYear, strictlyActiveMonth]
   );
 
-  // Unified Period Aggregates for M | Q | Y | LY | All toggles so Revenue, Expenses, Net Profit,
-  // Project Count, Avg Cost / Project, and Capacity Designed (kWp) all share the EXACT SAME
-  // canonical project date (getProjectDate) + direct income / expense / payroll date logic.
+  const lastFyStartYear = activeFinancialPeriod.fyStartYear - 1;
+  const lastFyLabels = useMemo(
+    () => getFyLabelsFromStartYear(lastFyStartYear),
+    [lastFyStartYear]
+  );
+
+  const getPeriodLabel = useCallback(
+    (period: MetricPeriod): string => {
+      if (period === 'monthly') return strictlyActiveMonthName;
+      if (period === 'quarterly') return activeFinancialPeriod.quarterLabel;
+      if (period === 'yearly') return activeFinancialPeriod.fyLabel;
+      if (period === 'lastYear') return lastFyLabels.fyLabel;
+      return 'All-Time';
+    },
+    [strictlyActiveMonthName, activeFinancialPeriod, lastFyLabels]
+  );
+
+  // Unified Period Aggregates for M | Q | Y | LY | All toggles using Indian Financial Year (Apr 1 - Mar 31)
+  // and canonical project date (getProjectDate) + direct income / expense / non-commission payroll date logic.
   const periodAggregates = useMemo(() => {
     type Bucket = {
       revenue: number;
@@ -594,17 +741,18 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
       fn: (b: Bucket) => void
     ) => {
       fn(buckets.all);
-      if (year === lastCalendarYear) {
+      const itemFp = getFinancialPeriod(new Date(year, month, 1));
+      if (itemFp.fyStartYear === lastFyStartYear) {
         fn(buckets.lastYear);
       }
-      if (year === strictlyActiveYear) {
+      if (itemFp.fyStartYear === activeFinancialPeriod.fyStartYear) {
         fn(buckets.yearly);
-        if (Math.floor(month / 3) === activeQuarter) {
+        if (itemFp.quarter === activeFinancialPeriod.quarter) {
           fn(buckets.quarterly);
         }
-        if (month === strictlyActiveMonth) {
-          fn(buckets.monthly);
-        }
+      }
+      if (year === strictlyActiveYear && month === strictlyActiveMonth) {
+        fn(buckets.monthly);
       }
     };
 
@@ -666,20 +814,7 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
 
     // 4. Non-Commission Operational Expenses
     (operationalExpenses || []).forEach((exp: any) => {
-      const cat = String(exp.category || exp.tag || exp.type || exp.expenseCategory || '').toLowerCase();
-      const desc = String(exp.title || exp.name || exp.description || exp.notes || exp.remark || exp.note || '').toLowerCase();
-      const isCommissionOrPayout =
-        cat.includes('commission') ||
-        cat.includes('incentive') ||
-        cat.includes('invoice payout') ||
-        cat.includes('project payout') ||
-        desc.includes('commission') ||
-        desc.includes('incentive') ||
-        desc.includes('invoice payout') ||
-        desc.includes('designer commission') ||
-        desc.includes('sales commission');
-
-      if (isCommissionOrPayout) return;
+      if (isCommissionExpenseRecord(exp)) return;
       const amount = safeNumber(exp.amount ?? exp.total ?? exp.value ?? exp.cost ?? 0);
       if (amount <= 0) return;
 
@@ -693,55 +828,10 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
 
     // 5. Non-Commission Payroll Overheads
     (salaryHistory || []).forEach((rec: any) => {
-      const basic = safeNumber(rec.basicPay ?? rec.earnings?.basic ?? rec.baseSalary ?? rec.basicSalary);
-      const allowances =
-        safeNumber(rec.allowances ?? rec.earnings?.allowances ?? rec.earnings?.otherAllowance ?? rec.earnings?.othAllow ?? 0) +
-        safeNumber(rec.earnings?.hra ?? 0) +
-        safeNumber(rec.earnings?.conveyance ?? 0) +
-        safeNumber(rec.earnings?.da ?? 0);
-      const bonus = safeNumber(rec.bonus ?? rec.earnings?.bonus ?? 0);
-      let nonCommPayroll = basic + allowances + bonus;
-
-      if (nonCommPayroll === 0 && (rec.gross || rec.grossEarnings || rec.grossSalary || rec.netPayable || rec.net)) {
-        const gross = safeNumber(rec.gross ?? rec.grossEarnings ?? rec.grossSalary ?? rec.netPayable ?? rec.net);
-        const comm = safeNumber(rec.earnings?.incentive ?? rec.commissions ?? rec.incentive ?? 0);
-        nonCommPayroll = Math.max(0, gross - comm);
-      }
-
-      if (nonCommPayroll <= 0) return;
-
-      const d = parseSafeDate(rec.paymentDate || rec.date || rec.createdAt || rec.timestamp);
-      let rYear = d ? d.getFullYear() : strictlyActiveYear;
-      let rMonth = d ? d.getMonth() : strictlyActiveMonth;
-
-      if (rec.year && !isNaN(Number(rec.year))) {
-        rYear = Number(rec.year);
-      } else if (rec.fy || rec.financialYear) {
-        const fyStr = String(rec.fy || rec.financialYear);
-        const m = fyStr.match(/(\d{4})/);
-        if (m) rYear = parseInt(m[1], 10);
-      }
-
-      if (rec.month !== undefined && rec.month !== null) {
-        if (typeof rec.month === 'number') {
-          rMonth = rec.month;
-        } else if (typeof rec.month === 'string') {
-          const pm = parseInt(rec.month, 10);
-          if (!isNaN(pm)) {
-            rMonth = pm;
-          } else {
-            const mNames = [
-              'january', 'february', 'march', 'april', 'may', 'june',
-              'july', 'august', 'september', 'october', 'november', 'december',
-            ];
-            const idx = mNames.indexOf(rec.month.toLowerCase().trim());
-            if (idx !== -1) rMonth = idx;
-          }
-        }
-      }
-
-      addToMatchingBuckets(rYear, rMonth, (b) => {
-        b.expenses += nonCommPayroll;
+      const parsed = extractNonCommissionPayrollRecord(rec, strictlyActiveYear, strictlyActiveMonth);
+      if (!parsed) return;
+      addToMatchingBuckets(parsed.year, parsed.month, (b) => {
+        b.expenses += parsed.amount;
       });
     });
 
@@ -770,13 +860,13 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
     salaryHistory,
     strictlyActiveYear,
     strictlyActiveMonth,
-    activeQuarter,
-    lastCalendarYear,
+    activeFinancialPeriod,
+    lastFyStartYear,
   ]);
 
   const currentExpenseValue = useMemo(() => ({
     value: periodAggregates[expensePeriod].expenses,
-    label: getPeriodLabel(expensePeriod, 'Expenses'),
+    label: getPeriodLabel(expensePeriod),
   }), [periodAggregates, expensePeriod, getPeriodLabel]);
 
   const renderPeriodToggleBar = (
@@ -893,79 +983,105 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
   const revenueBreakdown = reconciledRevenue;
 
   const monthlyChartData = useMemo(() => {
-    const currentYear = new Date().getFullYear();
-    const targetYear = selectedYear !== 'all' ? Number(selectedYear) : currentYear;
-
+    const now = new Date();
+    const currentYear = now.getFullYear();
+    const currentMonth = now.getMonth();
     const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const monthMap: Record<number, { revenue: number; expenses: number }> = {};
-    for (let i = 0; i < 12; i++) {
-      monthMap[i] = { revenue: 0, expenses: 0 };
+
+    const slots: Array<{ key: string; name: string; revenue: number; expenses: number }> = [];
+    const slotByKey = new Map<string, { key: string; name: string; revenue: number; expenses: number }>();
+
+    if (selectedYear === 'all') {
+      // Rolling forward 12-month timeline ending with the current month (e.g. Feb '26 ... Jan '27)
+      for (let offset = 11; offset >= 0; offset -= 1) {
+        const d = new Date(currentYear, currentMonth - offset, 1);
+        const y = d.getFullYear();
+        const m = d.getMonth();
+        const yy = String(y % 100).padStart(2, '0');
+        const slot = {
+          key: `${y}-${m}`,
+          name: `${monthNames[m]} '${yy}`,
+          revenue: 0,
+          expenses: 0,
+        };
+        slots.push(slot);
+        slotByKey.set(slot.key, slot);
+      }
+    } else {
+      // Specific year selected: show all 12 months in forward chronological order labeled with 'YY
+      const targetYear = Number(selectedYear);
+      const yy = String(targetYear % 100).padStart(2, '0');
+      for (let m = 0; m < 12; m += 1) {
+        const slot = {
+          key: `${targetYear}-${m}`,
+          name: `${monthNames[m]} '${yy}`,
+          revenue: 0,
+          expenses: 0,
+        };
+        slots.push(slot);
+        slotByKey.set(slot.key, slot);
+      }
     }
 
-    financialProjects.forEach((p) => {
+    (financialProjects || []).forEach((p) => {
       const d = getProjectDate(p);
       const projYear = d ? d.getFullYear() : currentYear;
-      const projMonth = d ? d.getMonth() : 0;
+      const projMonth = d ? d.getMonth() : currentMonth;
+      const bucket = slotByKey.get(`${projYear}-${projMonth}`);
+      if (!bucket) return;
 
-      if (selectedYear === 'all' || projYear === targetYear) {
-        const cost = safeNumber(p.calculatedCost ?? p.cost ?? p.amount);
-        const exp = safeNumber(
-          p.totalCommissionExpense ?? safeNumber(p.designerCommission) + safeNumber(p.salesCommission)
-        );
-
-        monthMap[projMonth].revenue += cost;
-        monthMap[projMonth].expenses += exp;
-      }
+      const cost = safeNumber(p.calculatedCost ?? p.cost ?? p.amount ?? p.totalCost);
+      const commExp = safeNumber(
+        p.totalCommissionExpense ?? safeNumber(p.designerCommission) + safeNumber(p.salesCommission)
+      );
+      bucket.revenue += cost;
+      bucket.expenses += commExp;
     });
 
-    operationalExpenses.forEach((exp: any) => {
-      const cat = String(exp.category || exp.tag || exp.type || exp.expenseCategory || '').toLowerCase();
-      const desc = String(exp.title || exp.name || exp.description || exp.notes || exp.remark || exp.note || '').toLowerCase();
-      const isCommissionOrPayout =
-        cat.includes('commission') ||
-        cat.includes('incentive') ||
-        cat.includes('invoice payout') ||
-        cat.includes('project payout') ||
-        desc.includes('commission') ||
-        desc.includes('incentive') ||
-        desc.includes('invoice payout') ||
-        desc.includes('designer commission') ||
-        desc.includes('sales commission');
-
-      if (isCommissionOrPayout) return;
-
-      const amount = Number(exp.amount) || Number(exp.total) || Number(exp.value) || 0;
+    (operationalExpenses || []).forEach((exp: any) => {
+      if (isCommissionExpenseRecord(exp)) return;
+      const amount = safeNumber(exp.amount ?? exp.total ?? exp.value ?? exp.cost ?? 0);
       if (amount <= 0) return;
 
       const d = parseSafeDate(exp.date || exp.expenseDate || exp.createdAt || exp.timestamp);
       const expYear = d ? d.getFullYear() : currentYear;
-      const expMonth = d ? d.getMonth() : 0;
-
-      if (selectedYear === 'all' || expYear === targetYear) {
-        monthMap[expMonth].expenses += amount;
+      const expMonth = d ? d.getMonth() : currentMonth;
+      const bucket = slotByKey.get(`${expYear}-${expMonth}`);
+      if (bucket) {
+        bucket.expenses += amount;
       }
     });
 
-    operationalIncomes.forEach((inc: any) => {
-      if (inc.linkedInvoiceId || inc.invoiceId) return;
+    (operationalIncomes || []).forEach((inc: any) => {
+      if (!inc || inc.linkedInvoiceId || inc.invoiceId) return;
       const amount = Number(inc.amount) || Number(inc.total) || Number(inc.value) || 0;
       if (amount <= 0) return;
 
       const d = parseSafeDate(inc.date || inc.incomeDate || inc.createdAt || inc.timestamp);
       const incYear = d ? d.getFullYear() : currentYear;
-      const incMonth = d ? d.getMonth() : 0;
-
-      if (selectedYear === 'all' || incYear === targetYear) {
-        monthMap[incMonth].revenue += amount;
+      const incMonth = d ? d.getMonth() : currentMonth;
+      const bucket = slotByKey.get(`${incYear}-${incMonth}`);
+      if (bucket) {
+        bucket.revenue += amount;
       }
     });
 
-    return monthNames.map((name, index) => ({
+    // Include non-commission base payroll (salaryHistory) so chart expenses match KPI cards
+    (salaryHistory || []).forEach((rec: any) => {
+      const parsed = extractNonCommissionPayrollRecord(rec, currentYear, currentMonth);
+      if (!parsed) return;
+      const bucket = slotByKey.get(`${parsed.year}-${parsed.month}`);
+      if (bucket) {
+        bucket.expenses += parsed.amount;
+      }
+    });
+
+    return slots.map(({ name, revenue, expenses }) => ({
       name,
-      revenue: monthMap[index].revenue,
-      expenses: monthMap[index].expenses,
+      revenue: Math.round(revenue),
+      expenses: Math.round(expenses),
     }));
-  }, [financialProjects, operationalExpenses, operationalIncomes, selectedYear]);
+  }, [financialProjects, operationalExpenses, operationalIncomes, salaryHistory, selectedYear]);
 
   return (
     <div className="w-full space-y-8">
@@ -1006,7 +1122,7 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
             {renderPeriodToggleBar(
               projectsPeriod,
               setProjectsPeriod,
-              getPeriodLabel(projectsPeriod, 'Projects')
+              getPeriodLabel(projectsPeriod)
             )}
           </div>
         </div>
@@ -1038,7 +1154,7 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
             {renderPeriodToggleBar(
               capacityPeriod,
               setCapacityPeriod,
-              getPeriodLabel(capacityPeriod, 'Capacity')
+              getPeriodLabel(capacityPeriod)
             )}
           </div>
         </div>
@@ -1065,7 +1181,7 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
             {renderPeriodToggleBar(
               revenuePeriod,
               setRevenuePeriod,
-              getPeriodLabel(revenuePeriod, 'Rev')
+              getPeriodLabel(revenuePeriod)
             )}
           </div>
         </div>
@@ -1136,7 +1252,7 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
                 {renderPeriodToggleBar(
                   netProfitPeriod,
                   setNetProfitPeriod,
-                  getPeriodLabel(netProfitPeriod, 'Net')
+                  getPeriodLabel(netProfitPeriod)
                 )}
               </div>
             </div>
@@ -1247,18 +1363,22 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
             {renderPeriodToggleBar(
               avgCostPeriod,
               setAvgCostPeriod,
-              getPeriodLabel(avgCostPeriod, 'Avg')
+              getPeriodLabel(avgCostPeriod)
             )}
           </div>
         </div>
 
-        {/* 8. Outstanding Receivables */}
-        <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-xl p-4 transition-all shadow-sm">
+        {/* 8. Outstanding Receivables (Clickable -> Opens Collections & Sales Follow-Up Modal) */}
+        <button
+          type="button"
+          onClick={() => setIsCollectionsModalOpen(true)}
+          className="text-left w-full bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37] rounded-xl p-4 transition-all shadow-sm cursor-pointer group focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF37]"
+        >
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
               Outstanding Receivables
             </span>
-            <div className="p-2 rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400">
+            <div className="p-2 rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400 group-hover:bg-[#D4AF37]/15 group-hover:text-[#D4AF37] transition-colors">
               <Clock className="w-4 h-4" />
             </div>
           </div>
@@ -1266,14 +1386,17 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
             <div className="text-2xl font-bold text-amber-600 dark:text-amber-400 tabular-nums">
               {formatCurrency(invoiceMetrics.outstandingReceivables)}
             </div>
-            <div className="mt-2 text-xs text-gray-500 dark:text-gray-400 flex items-center justify-between border-t border-gray-100 dark:border-[#2A2A2A] pt-2">
-              <span>Pending Receivables:</span>
-              <span className="font-semibold text-amber-600 dark:text-amber-400">
+            <div className="mt-2 text-xs text-gray-500 dark:text-gray-400 flex items-center justify-between border-t border-gray-100 dark:border-[#2A2A2A] pt-2 gap-2">
+              <span className="font-semibold text-amber-600 dark:text-amber-400 tabular-nums truncate">
                 {invoiceMetrics.outstandingCount} Unpaid
+                {followedUpClientsCount > 0 ? ` · ${followedUpClientsCount} called` : ''}
+              </span>
+              <span className="text-[11px] font-semibold text-[#B8890D] dark:text-[#D4AF37] group-hover:translate-x-0.5 transition-transform whitespace-nowrap shrink-0">
+                View Follow-Ups →
               </span>
             </div>
           </div>
-        </div>
+        </button>
       </div>
 
       {/* Master Analytics Grid */}
@@ -1287,7 +1410,9 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
                 <h3 className="text-base font-semibold text-gray-900 dark:text-white">Cash Flow Projection</h3>
               </div>
               <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                12-Month Revenue & Commission Expense Comparison
+                {selectedYear === 'all'
+                  ? 'Rolling 12-Month Revenue & Total Expenses (Incl. Payroll & Commissions)'
+                  : `${selectedYear} Monthly Revenue & Total Expenses (Incl. Payroll & Commissions)`}
               </p>
             </div>
             <div className="flex items-center space-x-4 text-xs tabular-nums">
@@ -1540,6 +1665,20 @@ const OverviewDashboard = React.memo(function OverviewDashboard({
         </div>
 
       </div>
+
+      {/* Interactive 3D-Styled India Map & State Summary Cards */}
+      <OverviewIndiaMap
+        projects={financialProjects}
+        clients={clients}
+        theme={theme}
+      />
+
+      {/* Outstanding Collections & Sales Follow-Up Modal */}
+      <OutstandingCollectionsModal
+        isOpen={isCollectionsModalOpen}
+        onClose={() => setIsCollectionsModalOpen(false)}
+        groups={unpaidCollectionGroups}
+      />
     </div>
   );
 });

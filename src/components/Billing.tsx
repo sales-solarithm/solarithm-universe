@@ -26,7 +26,8 @@ import {
   Sparkles,
   Filter,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  PhoneCall
 } from 'lucide-react';
 import SearchableSelect from './SearchableSelect';
 import {
@@ -100,8 +101,21 @@ import { syncInvoiceProjectsToFirestore } from '@/src/lib/projectSync';
 import { useDebounce } from '@/src/hooks/useDebounce';
 import { withTimeout } from '@/src/lib/utils';
 import TableSkeleton from '@/src/components/TableSkeleton';
+import {
+  PendingCollectionsPanel,
+  ReadOnlyFollowupDrawer
+} from '@/src/components/InvoiceFollowupModals';
+import {
+  UnpaidClientCollectionGroup,
+  buildUnpaidCollectionGroups,
+  findFollowupForInvoice,
+  getFollowupBadgeClass,
+  indexFollowups,
+  isInvoiceUnpaidStatus
+} from '@/src/lib/invoiceFollowupUtils';
+import type { InvoiceFollowupDocument } from '@/src/config/schema';
 
-export type BillingTab = 'dashboard' | 'invoice' | 'history' | 'settings';
+export type BillingTab = 'dashboard' | 'invoice' | 'history' | 'collections' | 'settings';
 
 function readAndResizeImage(file: File, maxDim: number, callback: (dataUrl: string) => void) {
   const reader = new FileReader();
@@ -185,6 +199,7 @@ interface BillingModuleProps {
   projects?: any[];
   pricingRules?: any[];
   users?: any[];
+  invoiceFollowups?: any[];
   onNavigateToGlobalSettings?: () => void;
 }
 
@@ -193,6 +208,7 @@ export default function BillingModule({
   projects: externalProjects = [],
   pricingRules: externalPricingRules = [],
   users: externalUsers,
+  invoiceFollowups = [],
   onNavigateToGlobalSettings
 }: BillingModuleProps) {
   const { employees: cachedEmployees } = useDataCache();
@@ -1051,10 +1067,77 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
     );
   }, [currentInvoice.rows, currentInvoice.sgst, currentInvoice.cgst, currentInvoice.igst, currentInvoice.advance]);
 
+  const [followupDrawerTarget, setFollowupDrawerTarget] = useState<{
+    clientName: string;
+    invoiceNo?: string;
+    salesPersonName?: string;
+    followup: InvoiceFollowupDocument | null;
+    linkedInvoices: any[];
+  } | null>(null);
+
+  const followupIndex = useMemo(
+    () => indexFollowups(invoiceFollowups),
+    [invoiceFollowups]
+  );
+
+  const resolveRepDisplayName = useCallback(
+    (email: string | undefined | null) => {
+      if (!email) return '';
+      const lower = String(email).trim().toLowerCase();
+      const matched = activeUsers.find(
+        (u: any) => String(u?.email || '').trim().toLowerCase() === lower
+      );
+      return matched?.name || matched?.displayName || String(email);
+    },
+    [activeUsers]
+  );
+
+  const unpaidCollectionGroups = useMemo(
+    () =>
+      buildUnpaidCollectionGroups(
+        invoices,
+        invoiceFollowups,
+        externalClients,
+        resolveRepDisplayName
+      ),
+    [invoices, invoiceFollowups, externalClients, resolveRepDisplayName]
+  );
+
+  const openFollowupForInvoice = useCallback(
+    (inv: InvoiceData) => {
+      const clientName = String(inv.client?.name || 'Unnamed Client').trim() || 'Unnamed Client';
+      const normName = clientName.toLowerCase();
+      const matchedGroup = unpaidCollectionGroups.find(
+        (g) =>
+          (inv.clientId && g.clientId && g.clientId === inv.clientId) ||
+          g.clientName.toLowerCase() === normName
+      );
+      const fu = matchedGroup?.followup || findFollowupForInvoice(inv, followupIndex);
+      setFollowupDrawerTarget({
+        clientName,
+        invoiceNo: inv.invNo,
+        salesPersonName: matchedGroup?.salesPersonName || resolveRepDisplayName(inv.salesPersonEmail),
+        followup: fu,
+        linkedInvoices: matchedGroup?.invoices || [inv]
+      });
+    },
+    [unpaidCollectionGroups, followupIndex, resolveRepDisplayName]
+  );
+
+  const openFollowupForGroup = useCallback((group: UnpaidClientCollectionGroup) => {
+    setFollowupDrawerTarget({
+      clientName: group.clientName,
+      salesPersonName: group.salesPersonName,
+      followup: group.followup,
+      linkedInvoices: group.invoices
+    });
+  }, []);
+
   const tabs: { id: BillingTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutGrid },
     { id: 'invoice', label: 'Invoice Editor', icon: FileEdit },
     { id: 'history', label: 'Invoice History', icon: History },
+    { id: 'collections', label: 'Pending Collections', icon: PhoneCall },
     { id: 'settings', label: 'Settings', icon: Settings }
   ];
 
@@ -2240,20 +2323,40 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                             {fmtINR(inv.totals?.payable ?? 0)}
                           </td>
                           <td className="py-3.5 px-4 text-center">
-                            <div className="relative inline-block">
-                              <SearchableSelect
-                                compact
-                                className="w-36"
-                                value={canonicalInvoiceStatus(inv.status)}
-                                onChange={(val) => handleStatusChange(inv, val)}
-                                options={[
-                                  { value: 'PENDING', label: 'PENDING' },
-                                  { value: 'PARTIALLY_PAID', label: 'PARTIALLY PAID' },
-                                  { value: 'PAID', label: 'PAID' },
-                                  { value: 'CANCELLED', label: 'CANCELLED' }
-                                ]}
-                                searchPlaceholder="Status..."
-                              />
+                            <div className="flex flex-col items-center gap-1.5">
+                              <div className="relative inline-block">
+                                <SearchableSelect
+                                  compact
+                                  className="w-36"
+                                  value={canonicalInvoiceStatus(inv.status)}
+                                  onChange={(val) => handleStatusChange(inv, val)}
+                                  options={[
+                                    { value: 'PENDING', label: 'PENDING' },
+                                    { value: 'PARTIALLY_PAID', label: 'PARTIALLY PAID' },
+                                    { value: 'PAID', label: 'PAID' },
+                                    { value: 'CANCELLED', label: 'CANCELLED' }
+                                  ]}
+                                  searchPlaceholder="Status..."
+                                />
+                              </div>
+                              {isInvoiceUnpaidStatus(inv.status) && (() => {
+                                const fu = findFollowupForInvoice(inv, followupIndex);
+                                const calls = Number(fu?.totalCalls ?? 0) || 0;
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() => openFollowupForInvoice(inv)}
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border transition-colors cursor-pointer tabular-nums ${getFollowupBadgeClass(fu)}`}
+                                  >
+                                    <PhoneCall className="w-2.5 h-2.5 shrink-0" />
+                                    <span>
+                                      {calls > 0
+                                        ? `${calls} ${calls === 1 ? 'Call' : 'Calls'} · ${fu?.lastDisposition}`
+                                        : 'No Calls Yet'}
+                                    </span>
+                                  </button>
+                                );
+                              })()}
                             </div>
                           </td>
                           <td className="py-3.5 px-4 text-right space-x-2">
@@ -3258,20 +3361,40 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                             {fmtINR(inv.totals?.payable ?? 0)}
                           </td>
                           <td className="py-3 px-4 text-center">
-                            <div className="inline-block">
-                              <SearchableSelect
-                                compact
-                                className="w-36"
-                                value={canonical}
-                                onChange={(val) => handleStatusChange(inv, val)}
-                                options={[
-                                  { value: 'PENDING', label: 'PENDING' },
-                                  { value: 'PARTIALLY_PAID', label: 'PARTIALLY PAID' },
-                                  { value: 'PAID', label: 'PAID' },
-                                  { value: 'CANCELLED', label: 'CANCELLED' }
-                                ]}
-                                searchPlaceholder="Status..."
-                              />
+                            <div className="flex flex-col items-center gap-1.5">
+                              <div className="inline-block">
+                                <SearchableSelect
+                                  compact
+                                  className="w-36"
+                                  value={canonical}
+                                  onChange={(val) => handleStatusChange(inv, val)}
+                                  options={[
+                                    { value: 'PENDING', label: 'PENDING' },
+                                    { value: 'PARTIALLY_PAID', label: 'PARTIALLY PAID' },
+                                    { value: 'PAID', label: 'PAID' },
+                                    { value: 'CANCELLED', label: 'CANCELLED' }
+                                  ]}
+                                  searchPlaceholder="Status..."
+                                />
+                              </div>
+                              {(canonical === 'PENDING' || canonical === 'PARTIALLY_PAID') && (() => {
+                                const fu = findFollowupForInvoice(inv, followupIndex);
+                                const calls = Number(fu?.totalCalls ?? 0) || 0;
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() => openFollowupForInvoice(inv)}
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border transition-colors cursor-pointer tabular-nums ${getFollowupBadgeClass(fu)}`}
+                                  >
+                                    <PhoneCall className="w-2.5 h-2.5 shrink-0" />
+                                    <span>
+                                      {calls > 0
+                                        ? `${calls} ${calls === 1 ? 'Call' : 'Calls'} · ${fu?.lastDisposition}`
+                                        : 'No Calls Yet'}
+                                    </span>
+                                  </button>
+                                );
+                              })()}
                             </div>
                           </td>
                           <td className="py-3 px-4 text-right space-x-2">
@@ -3362,6 +3485,27 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                 </div>
               );
             })()}</div>
+          </div>
+        </div>
+      )}
+
+      {/* Tab 3.5: Pending Collections (Client-Grouped Unpaid Summary + Sales Follow-Ups) */}
+      {activeBillingTab === 'collections' && (
+        <div className="w-full space-y-5">
+          <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] rounded-xl p-5 sm:p-6 shadow-sm">
+            <div className="pb-4 mb-5 border-b border-gray-200 dark:border-[#333333]">
+              <h3 className="text-base font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+                <PhoneCall className="w-4 h-4 text-[#D4AF37]" />
+                <span>Pending Collections &amp; Sales Follow-Ups</span>
+              </h3>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                Read-only client summary of all pending and partially paid invoices with live call logs from the sales team.
+              </p>
+            </div>
+            <PendingCollectionsPanel
+              groups={unpaidCollectionGroups}
+              onInspectHistory={openFollowupForGroup}
+            />
           </div>
         </div>
       )}
@@ -3481,6 +3625,17 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
           </div>
         </div>
       )}
+
+      {/* Read-Only Sales Collection Call History Drawer */}
+      <ReadOnlyFollowupDrawer
+        isOpen={Boolean(followupDrawerTarget)}
+        onClose={() => setFollowupDrawerTarget(null)}
+        clientName={followupDrawerTarget?.clientName || ''}
+        invoiceNo={followupDrawerTarget?.invoiceNo}
+        salesPersonName={followupDrawerTarget?.salesPersonName}
+        followup={followupDrawerTarget?.followup || null}
+        linkedInvoices={followupDrawerTarget?.linkedInvoices || []}
+      />
     </div>
   );
 }
